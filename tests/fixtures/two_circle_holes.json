@@ -1,0 +1,30 @@
+{
+  "mm_per_pixel": 0.1,
+  "outer_loops": [],
+  "inner_loops": [],
+  "circles": [
+    {
+      "center": {"x_mm": 25.0, "y_mm": 25.0},
+      "radius_mm": 20.0,
+      "is_hole": false,
+      "rms_residual_mm": 0.05,
+      "max_residual_mm": 0.15
+    },
+    {
+      "center": {"x_mm": 18.0, "y_mm": 25.0},
+      "radius_mm": 3.0,
+      "is_hole": true,
+      "rms_residual_mm": 0.04,
+      "max_residual_mm": 0.12
+    },
+    {
+      "center": {"x_mm": 32.0, "y_mm": 25.0},
+      "radius_mm": 3.0,
+      "is_hole": true,
+      "rms_residual_mm": 0.04,
+      "max_residual_mm": 0.12
+    }
+  ],
+  "segment_loops": [],
+  "metadata": {"fixture": "two-circle-holes"}
+}

@@ -1,0 +1,12 @@
+{
+  "source": "tests/fixtures/two_circle_holes.json",
+  "sketch_geometry_count": 3,
+  "outer_loop_count": 1,
+  "inner_loop_count": 2,
+  "face_valid": true,
+  "face_area_mm2": 1200.088393671301,
+  "pad_succeeded": true,
+  "pad_valid": true,
+  "pad_solid_count": 1,
+  "sketch_preserved": true
+}

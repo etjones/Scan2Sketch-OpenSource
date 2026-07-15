@@ -1,0 +1,112 @@
+"""FreeCAD-independent, millimetre-explicit polygon and circle offsets."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+import math
+
+from .models import CircleMM, ContourLoop, PointMM, ScanGeometry
+from .validation import signed_area, validate_scan_geometry
+
+
+def _cross(ax, ay, bx, by):
+    return ax * by - ay * bx
+
+
+def _offset_loop(points, distance_mm: float, miter_limit: float = 6.0):
+    count = len(points)
+    if count < 3:
+        raise ValueError("Eine Offset-Kontur benötigt mindestens drei Punkte.")
+    orientation = 1.0 if signed_area(points) > 0 else -1.0
+    edges = []
+    for start, end in zip(points, points[1:] + points[:1]):
+        dx = end.x_mm - start.x_mm
+        dy = end.y_mm - start.y_mm
+        length = math.hypot(dx, dy)
+        if length <= 1e-12:
+            raise ValueError("Eine Nullkante kann nicht versetzt werden.")
+        ux, uy = dx / length, dy / length
+        nx, ny = orientation * uy, orientation * -ux
+        edges.append((ux, uy, nx, ny))
+
+    result = []
+    for index, vertex in enumerate(points):
+        previous = edges[index - 1]
+        current = edges[index]
+        p = PointMM(
+            vertex.x_mm + previous[2] * distance_mm,
+            vertex.y_mm + previous[3] * distance_mm,
+        )
+        q = PointMM(
+            vertex.x_mm + current[2] * distance_mm,
+            vertex.y_mm + current[3] * distance_mm,
+        )
+        denominator = _cross(previous[0], previous[1], current[0], current[1])
+        if abs(denominator) <= 1e-10:
+            candidate = PointMM((p.x_mm + q.x_mm) / 2, (p.y_mm + q.y_mm) / 2)
+        else:
+            t = _cross(
+                q.x_mm - p.x_mm,
+                q.y_mm - p.y_mm,
+                current[0],
+                current[1],
+            ) / denominator
+            candidate = PointMM(
+                p.x_mm + t * previous[0], p.y_mm + t * previous[1]
+            )
+        miter = math.hypot(
+            candidate.x_mm - vertex.x_mm, candidate.y_mm - vertex.y_mm
+        )
+        if abs(distance_mm) > 1e-12 and miter > abs(distance_mm) * miter_limit:
+            result.extend((p, q))
+        else:
+            result.append(candidate)
+    return result
+
+
+def offset_scan_geometry(geometry: ScanGeometry, distance_mm: float) -> ScanGeometry:
+    """Offset every outer profile; holes remain unchanged by product policy."""
+    if distance_mm < 0:
+        raise ValueError("Das XY-Spiel darf nicht negativ sein.")
+    result = deepcopy(geometry)
+    if distance_mm == 0:
+        return result
+    if result.segment_loops:
+        raise ValueError("Segment-Loops werden vom XY-Offset noch nicht unterstützt.")
+
+    result.metadata["source_outer_loops_mm"] = [
+        [[point.x_mm, point.y_mm] for point in loop.normalized_points()]
+        for loop in geometry.outer_loops
+    ]
+    result.metadata["source_outer_circles"] = [
+        {
+            "center": [circle.center.x_mm, circle.center.y_mm],
+            "radius_mm": circle.radius_mm,
+        }
+        for circle in geometry.circles
+        if not circle.is_hole
+    ]
+    result.outer_loops = [
+        ContourLoop(
+            _offset_loop(loop.normalized_points(), distance_mm),
+            is_hole=False,
+            closed=True,
+        )
+        for loop in geometry.outer_loops
+    ]
+    result.circles = [
+        CircleMM(
+            circle.center,
+            circle.radius_mm + (0.0 if circle.is_hole else distance_mm),
+            circle.is_hole,
+            circle.rms_residual_mm,
+            circle.max_residual_mm,
+        )
+        for circle in geometry.circles
+    ]
+    result.metadata["xy_offset_mm"] = float(distance_mm)
+    report = validate_scan_geometry(result)
+    if not report.valid:
+        first = next(issue for issue in report.issues if issue.severity == "error")
+        raise ValueError(f"XY-Offset erzeugt ungültige Geometrie: {first.message}")
+    return result

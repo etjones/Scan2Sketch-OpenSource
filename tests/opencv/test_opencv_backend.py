@@ -1,0 +1,306 @@
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from PIL import Image, ImageDraw
+
+from scan2sketch.core.backends import AnalysisSettings
+from scan2sketch.core.calibration import Calibration
+
+
+@unittest.skipUnless(importlib.util.find_spec("cv2"), "isolated OpenCV environment required")
+class OpenCVBackendTests(unittest.TestCase):
+    def test_boundary_refinement_snaps_soft_shadow_to_first_hard_edge(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.boundary_refinement import snap_mask_to_first_edge
+
+        image = np.full((360, 360, 3), 238, dtype="uint8")
+        shadow = np.zeros((360, 360), dtype="uint8")
+        cv2.circle(shadow, (180, 180), 110, 8, -1)
+        shadow = cv2.GaussianBlur(shadow, (31, 31), 0)
+        image = np.clip(image.astype("int16") - shadow[:, :, None], 0, 255).astype("uint8")
+        cv2.circle(image, (180, 180), 82, (55, 65, 75), -1)
+        coarse = np.zeros((360, 360), dtype="uint8")
+        cv2.circle(coarse, (180, 180), 110, 255, -1)
+
+        refined, diagnostics = snap_mask_to_first_edge(
+            cv2, np, image, coarse, maximum_movement_px=48
+        )
+        contour = max(
+            cv2.findContours(refined, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0],
+            key=cv2.contourArea,
+        )
+        (_center_x, _center_y), radius = cv2.minEnclosingCircle(contour)
+        self.assertAlmostEqual(radius, 82, delta=3)
+        self.assertGreater(diagnostics.median_movement_px, 10.0)
+
+    def test_boundary_refinement_does_not_chase_texture_inside_exact_mask(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.boundary_refinement import snap_mask_to_first_edge
+
+        image = np.full((320, 320, 3), 240, dtype="uint8")
+        cv2.rectangle(image, (80, 90), (240, 230), (70, 70, 70), -1)
+        cv2.putText(image, "TEST", (105, 170), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (230, 230, 230), 3)
+        exact = np.zeros((320, 320), dtype="uint8")
+        cv2.rectangle(exact, (80, 90), (240, 230), 255, -1)
+        refined, diagnostics = snap_mask_to_first_edge(
+            cv2, np, image, exact, maximum_movement_px=48
+        )
+        difference = np.count_nonzero((refined > 0) != (exact > 0))
+        self.assertLess(difference, 1800)
+        self.assertLessEqual(diagnostics.median_movement_px, 3.0)
+
+    def test_click_selects_smaller_object_instead_of_largest(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        image = np.full((420, 600, 3), 245, dtype="uint8")
+        cv2.rectangle(image, (40, 80), (300, 340), (40, 80, 180), -1)
+        cv2.rectangle(image, (410, 150), (530, 270), (40, 80, 180), -1)
+        backend = OpenCVBackend()
+        _largest_mask, largest, _ = backend._segment_saturated_object(
+            image, AnalysisSettings(), Calibration(0.1, "synthetic")
+        )
+        selected_mask, selected, _ = backend._segment_saturated_object(
+            image,
+            AnalysisSettings(),
+            Calibration(0.1, "synthetic"),
+            selection_point_px=(470, 210),
+        )
+        self.assertLess(selected["area_px"], largest["area_px"])
+        self.assertTrue(selected["selected_by_click"])
+        self.assertEqual(selected["selection_point_px"], [470.0, 210.0])
+        self.assertNotEqual(int(selected_mask[210, 470]), 0)
+
+    def test_mask_edits_add_and_remove_exact_pixel_regions(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        mask = np.zeros((100, 100), dtype="uint8")
+        cv2.rectangle(mask, (20, 20), (80, 80), 255, -1)
+        edited = OpenCVBackend().apply_mask_edits(
+            mask,
+            [
+                {
+                    "operation": "remove",
+                    "x_px": 50,
+                    "y_px": 50,
+                    "radius_mm": 1.0,
+                    "radius_px": 10,
+                },
+                {
+                    "operation": "add",
+                    "x_px": 10,
+                    "y_px": 10,
+                    "radius_mm": 0.5,
+                    "radius_px": 5,
+                },
+            ],
+            Calibration(0.1, "synthetic"),
+        )
+        self.assertEqual(int(edited[50, 50]), 0)
+        self.assertEqual(int(edited[10, 10]), 255)
+        self.assertEqual(int(mask[50, 50]), 255, "input mask must remain unchanged")
+
+    def test_mask_edit_rejects_unknown_operation(self):
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        with self.assertRaises(ValueError):
+            OpenCVBackend().apply_mask_edits(
+                np.zeros((20, 20), dtype="uint8"),
+                [{"operation": "magic", "x_px": 2, "y_px": 2, "radius_mm": 1}],
+                Calibration(0.1, "synthetic"),
+            )
+
+    def test_target_point_selects_nearest_of_two_circle_holes(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        image = np.full((420, 420, 3), 235, dtype="uint8")
+        cv2.rectangle(image, (30, 30), (390, 390), (70, 70, 70), -1)
+        cv2.circle(image, (135, 210), 38, (235, 235, 235), -1)
+        cv2.circle(image, (285, 210), 55, (235, 235, 235), -1)
+        backend = OpenCVBackend()
+        left, _stability, _details = backend.fit_stable_hole_circle(
+            image, [30, 30, 360, 360], Calibration(0.05, "synthetic"), target_px=(135, 210)
+        )
+        right, _stability, _details = backend.fit_stable_hole_circle(
+            image, [30, 30, 360, 360], Calibration(0.05, "synthetic"), target_px=(285, 210)
+        )
+        self.assertLess(left.center.x_mm, right.center.x_mm)
+        self.assertAlmostEqual(left.radius_mm, 1.9, delta=0.18)
+        self.assertAlmostEqual(right.radius_mm, 2.75, delta=0.18)
+
+    def test_disagreement_is_localized_as_correction_section(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.correction_model import build_correction_sections
+        from scan2sketch.core.opencv_stability import MaskCandidate
+
+        first = np.zeros((120, 120), dtype="uint8")
+        second = np.zeros_like(first)
+        cv2.rectangle(first, (20, 20), (90, 90), 255, -1)
+        cv2.rectangle(second, (20, 20), (96, 90), 255, -1)
+        contour, _ = cv2.findContours(first, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        sections, disagreement = build_correction_sections(
+            cv2,
+            np,
+            contour[0],
+            [
+                MaskCandidate("first", "test", first, int(np.count_nonzero(first))),
+                MaskCandidate("second", "test", second, int(np.count_nonzero(second))),
+            ],
+            (0, 0),
+            120,
+            0.10,
+            threshold_mm=0.25,
+        )
+        self.assertGreaterEqual(len(sections), 1)
+        self.assertGreater(max(disagreement), 0.50)
+        self.assertTrue(any(section.bbox_mm[2] >= 9.0 for section in sections))
+
+    def test_solid_hexagon_does_not_require_a_hole(self):
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "solid_hex.png"
+            image = Image.new("RGB", (500, 500), "white")
+            ImageDraw.Draw(image).regular_polygon(
+                (250, 250, 110), 6, rotation=30, fill=(185, 135, 35)
+            )
+            image.save(image_path)
+            result = OpenCVBackend().analyze(
+                image_path,
+                Calibration(0.02, "synthetic"),
+                AnalysisSettings(simplify_tolerance_mm=0.15),
+            )
+            self.assertEqual(result.geometry.circles, [])
+            self.assertFalse(result.diagnostics["analysis_gate"]["hole_required"])
+            self.assertTrue(result.diagnostics["analysis_gate"]["ready_for_sketch"])
+            self.assertTrue(
+                result.diagnostics["analysis_gate"]["ready_for_correction_review"]
+            )
+
+    def test_low_saturation_gray_part_uses_contrast_fallback(self):
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "gray_part.png"
+            image = Image.new("RGB", (500, 500), (238, 238, 238))
+            ImageDraw.Draw(image).rounded_rectangle(
+                (140, 170, 360, 330), radius=25, fill=(195, 195, 195)
+            )
+            image.save(image_path)
+            result = OpenCVBackend().analyze(
+                image_path,
+                Calibration(0.02, "synthetic"),
+                AnalysisSettings(simplify_tolerance_mm=0.15),
+            )
+            self.assertIn(
+                result.diagnostics["selected_component"]["strategy"],
+                {"color-distance", "intensity-distance"},
+            )
+            self.assertEqual(len(result.geometry.outer_loops), 1)
+            self.assertTrue(result.diagnostics["analysis_gate"]["outer_stable"])
+
+    def test_coloured_hexagon_with_round_hole(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+        from scan2sketch.core.opencv_stability import (
+            analyze_grabcut_stability,
+            analyze_stability,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "hex_ring.png"
+            image = Image.new("RGB", (500, 500), "white")
+            draw = ImageDraw.Draw(image)
+            draw.regular_polygon((250, 250, 110), 6, rotation=30, fill=(185, 135, 35))
+            draw.ellipse((210, 210, 290, 290), fill=(245, 245, 245))
+            image.save(image_path)
+            backend = OpenCVBackend()
+            result = backend.analyze(
+                image_path,
+                Calibration(0.02, "synthetic"),
+                AnalysisSettings(simplify_tolerance_mm=0.15),
+            )
+            self.assertEqual(len(result.geometry.outer_loops), 1)
+            self.assertGreaterEqual(len(result.geometry.outer_loops[0].points), 6)
+            self.assertLessEqual(len(result.geometry.outer_loops[0].points), 12)
+            self.assertEqual(len(result.geometry.circles), 1)
+            self.assertAlmostEqual(result.geometry.circles[0].radius_mm, 0.8, delta=0.12)
+            self.assertFalse(result.diagnostics["selected_component"]["touches_border"])
+            hexagon = result.diagnostics["hexagon_candidate"]
+            self.assertEqual(len(hexagon["vertices_mm"]), 6)
+            self.assertLess(hexagon["rms_residual_mm"], 0.10)
+            self.assertFalse(hexagon["accepted"])
+            self.assertTrue(result.diagnostics["validation"]["valid"])
+            self.assertTrue(result.diagnostics["hole_stability"]["fit_acceptable"])
+            self.assertTrue(result.diagnostics["analysis_gate"]["ready_for_sketch"])
+            image_bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+            _mask, selected, _candidates = backend._segment_saturated_object(
+                image_bgr,
+                AnalysisSettings(),
+                Calibration(0.02, "synthetic"),
+            )
+            initial = analyze_stability(
+                cv2,
+                np,
+                image_bgr,
+                selected["bbox_px"],
+                selected["centroid_px"],
+                selected["area_px"],
+            )
+            refined = analyze_grabcut_stability(cv2, np, initial)
+            self.assertGreaterEqual(len(refined.candidates), 3)
+            self.assertLessEqual(refined.radial_max_range_px * 0.02, 0.10)
+
+    def test_concavity_and_two_holes_survive_hierarchy_extraction(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+        from scan2sketch.core.validation import signed_area, validate_scan_geometry
+
+        mask = np.zeros((320, 320), dtype="uint8")
+        concave = np.array(
+            [[20, 20], [300, 20], [300, 110], [210, 110], [210, 210], [300, 210], [300, 300], [20, 300]],
+            dtype="int32",
+        )
+        cv2.fillPoly(mask, [concave], 255)
+        cv2.circle(mask, (80, 90), 25, 0, -1)
+        cv2.circle(mask, (90, 240), 18, 0, -1)
+        backend = OpenCVBackend()
+        outers, holes, diagnostics = backend.extract_mask_loops(
+            mask,
+            Calibration(0.05, "synthetic"),
+            AnalysisSettings(simplify_tolerance_mm=0.08),
+        )
+        self.assertEqual(len(outers), 1)
+        self.assertEqual(len(holes), 2)
+        self.assertGreater(signed_area(outers[0].points), 0)
+        self.assertTrue(all(signed_area(hole.points) < 0 for hole in holes))
+        self.assertGreaterEqual(len(outers[0].points), 8)
+        result = validate_scan_geometry(
+            __import__("scan2sketch.core.models", fromlist=["ScanGeometry"]).ScanGeometry(
+                0.05, outer_loops=outers, inner_loops=holes
+            )
+        )
+        self.assertTrue(result.valid, result.issues)
+        self.assertEqual(diagnostics["mask_contour_count"], 3)

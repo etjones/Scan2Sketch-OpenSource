@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+build/
+*.FCStd
+.venv-opencv/
+.venv-sam/
+.agents/
+.codex/
+.env
+.env.*
+*.pth
+*.pt
+*.onnx
+*.3mf
+private-scans/
+environment_report.local.md
+environment_report.md

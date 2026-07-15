@@ -1,0 +1,6 @@
+# Repository-local experimental environment only; never install into FreeCAD.
+# Torch/Torchvision are installed from PyTorch's CPU wheel index first.
+numpy>=2.0,<3
+Pillow>=10,<13
+opencv-python-headless>=4.10,<6
+https://github.com/facebookresearch/segment-anything/archive/refs/heads/main.zip
