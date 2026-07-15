@@ -16,8 +16,8 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: requirements-opencv-spike.txt
       - name: Install isolated test dependencies
         run: python -m pip install -r requirements-opencv-spike.txt
       - name: Run FreeCAD-independent tests
         run: python -m unittest discover -s tests -p "test_*.py"
-
