@@ -13,7 +13,13 @@ nach einem FreeCAD-Neustart sofort verfügbar.
 
 ## Installieren
 
-`scripts\install_user_addon.cmd` doppelt anklicken oder im Projektordner starten.
+Für die Entwicklungsinstallation `scripts\install_user_addon.cmd` doppelt
+anklicken oder im Projektordner starten. Das erzeugt weiterhin einen
+Benutzer-Link auf das Repository.
+
+Das veröffentlichte ZIP wird stattdessen über `Install_Scan2Sketch.cmd`
+installiert. Es kopiert das Add-on in den Benutzer-Mod-Ordner und erstellt dort
+automatisch die isolierte OpenCV-Umgebung.
 Die CMD-Datei verwendet `ExecutionPolicy Bypass` nur für diesen einen Prozess;
 die Windows- beziehungsweise PowerShell-Systemeinstellung bleibt unverändert.
 

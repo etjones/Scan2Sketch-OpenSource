@@ -8,12 +8,13 @@ The existing development machine contains `.venv-opencv` and `.venv-sam`
 environments. They are intentionally excluded from Git because virtual
 environments are platform-specific and occupy several gigabytes.
 
-Before the first public binary-style alpha release, this setup will be replaced
-or wrapped by a guided installer that verifies checksums, licenses and the
-selected installation directory. Until that installer exists, public clones
-should be treated as source/development snapshots rather than one-click user
-packages.
+The public Windows alpha release wraps this setup with
+`Install_Scan2Sketch.cmd`. The installer finds FreeCAD's bundled Python, creates
+an isolated `.venv-opencv` inside the user add-on directory, installs the pinned
+requirements there and validates the helper before reporting success.
+
+Running `scripts\install_user_addon.cmd` directly keeps the repository-linked
+development workflow. It does not copy the source tree.
 
 Never install packages into FreeCAD's program directory and never replace its
 bundled Python packages.
-

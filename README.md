@@ -43,19 +43,22 @@ The current alpha is developed and tested with FreeCAD 1.1.1 on Windows. The
 image-analysis helper runs in a repository-local virtual environment and does
 not modify FreeCAD's Python installation or program directory.
 
-## Local alpha installation
+## Install the Windows alpha
 
-1. Clone or unpack the repository in a normal user-owned development folder.
-2. Prepare the isolated image-analysis runtime as described in
-   [docs/development_setup.md](docs/development_setup.md).
-3. Run `scripts\install_user_addon.cmd`.
-4. Restart FreeCAD completely.
-5. Select the **Scan2Sketch** workbench. A central welcome page opens in the
-   FreeCAD document area.
+1. Download `Scan2Sketch-0.2.0-alpha.1-windows.zip` from the latest GitHub
+   release and unpack it to a normal folder.
+2. Double-click `Install_Scan2Sketch.cmd`.
+3. Wait while the isolated image-analysis packages are downloaded. This can
+   take a few minutes on the first installation.
+4. Restart FreeCAD completely and select the **Scan2Sketch** workbench.
 
-The installer creates only a user-level link in FreeCAD's `Mod` directory.
-It does not modify FreeCAD system files. Use `scripts\uninstall_user_addon.cmd`
-to remove that link.
+The installer copies the add-on only to the current user's FreeCAD `Mod`
+directory and creates its Python environment inside that add-on folder. It
+does not install packages globally and does not modify FreeCAD program files.
+Use `Uninstall_Scan2Sketch.cmd` from the unpacked download to remove it.
+
+For source-based development installation, see
+[docs/development_setup.md](docs/development_setup.md).
 
 ## Tests
 
@@ -70,10 +73,13 @@ under `scripts/` and the reports under the ignored local `build/` directory.
 
 ## Project status
 
-This repository is suitable for technical evaluation and early feedback. It is
-not yet submitted to the official FreeCAD Addon Manager. The main release
-blocker is a reproducible, user-friendly distribution strategy for the image
-analysis dependencies and optional model files.
+This repository is suitable for technical evaluation and early feedback. A
+Windows alpha ZIP with a user-level installer is published under **Releases**.
+It is not yet submitted to the official FreeCAD Addon Manager. Optional SAM
+model files are not bundled; the standard OpenCV analysis works without them.
+
+Suggestions and reproducible bug reports are welcome through GitHub
+**Discussions** and **Issues**.
 
 See [docs/work_plan.md](docs/work_plan.md) and
 [docs/orthographic_3d_mode.md](docs/orthographic_3d_mode.md) for the roadmap.

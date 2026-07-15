@@ -2,18 +2,21 @@
 param([string]$UserAppDataDir = "$env:APPDATA\FreeCAD\v1-1")
 
 $ErrorActionPreference = "Stop"
-$projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $target = Join-Path (Join-Path $UserAppDataDir "Mod") "Scan2Sketch"
 if (-not (Test-Path -LiteralPath $target)) {
-    Write-Output "Scan2Sketch Benutzer-Add-on ist nicht installiert."
+    Write-Output "Scan2Sketch is not installed for this user."
     exit 0
 }
+
 $installed = Get-Item -LiteralPath $target -Force
-if ($installed.LinkType -ne "Junction") {
-    throw "Sicherheitsstopp: $target ist kein Verzeichnislink und wird nicht entfernt."
+if ($installed.LinkType -eq "Junction") {
+    [System.IO.Directory]::Delete($target)
+} else {
+    $metadata = Join-Path $target "package.xml"
+    if (-not (Test-Path -LiteralPath $metadata) -or
+        (Get-Content -Raw -LiteralPath $metadata) -notmatch "<name>Scan2Sketch</name>") {
+        throw "Safety stop: $target is not a verified Scan2Sketch installation."
+    }
+    Remove-Item -LiteralPath $target -Recurse -Force
 }
-if ((Resolve-Path $installed.Target).Path -ne $projectRoot) {
-    throw "Sicherheitsstopp: Der Link zeigt nicht auf dieses Scan2Sketch-Projekt."
-}
-[System.IO.Directory]::Delete($target)
-Write-Output "Scan2Sketch Benutzer-Add-on-Link entfernt. FreeCAD selbst blieb unverändert."
+Write-Output "Scan2Sketch was removed. FreeCAD program files were not changed."
