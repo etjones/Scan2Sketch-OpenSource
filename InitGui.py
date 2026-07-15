@@ -6,7 +6,9 @@ from scan2sketch.i18n import tr
 
 class Scan2SketchWorkbench(Gui.Workbench):
     MenuText = "Scan2Sketch"
-    ToolTip = tr("workbench.tip")
+    # FreeCAD executes InitGui.py with separate global and local namespaces.
+    # Imported names are therefore not visible while a class body is evaluated.
+    ToolTip = "Scan2Sketch"
 
     def Initialize(self):
         from scan2sketch.commands import register_commands
@@ -24,4 +26,6 @@ class Scan2SketchWorkbench(Gui.Workbench):
         show_welcome_page()
 
 
-Gui.addWorkbench(Scan2SketchWorkbench())
+_workbench = Scan2SketchWorkbench()
+_workbench.ToolTip = tr("workbench.tip")
+Gui.addWorkbench(_workbench)

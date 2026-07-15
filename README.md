@@ -45,7 +45,7 @@ not modify FreeCAD's Python installation or program directory.
 
 ## Install the Windows alpha
 
-1. Download `Scan2Sketch-0.2.0-alpha.1-windows.zip` from the latest GitHub
+1. Download `Scan2Sketch-0.2.0-alpha.2-windows.zip` from the latest GitHub
    release and unpack it to a normal folder.
 2. Double-click `Install_Scan2Sketch.cmd`.
 3. Wait while the isolated image-analysis packages are downloaded. This can

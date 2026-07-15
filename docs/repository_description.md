@@ -11,5 +11,4 @@ Turn calibrated flatbed scans into correctable, validated FreeCAD sketches and o
 
 ## Release label
 
-`0.2.0-alpha.1 – Early technical preview`
-
+`0.2.0-alpha.2 – FreeCAD startup fix`
