@@ -6,10 +6,14 @@ issues on GitHub with a diagnostic report.
 
 ## Requirements
 
-- macOS 13 or newer
+- Apple silicon: macOS 13 or newer; Intel: macOS 14 or newer
 - FreeCAD 1.1.1 installed in `/Applications` (the official `.app` bundle)
 - internet access during setup
 - several gigabytes of free space for the optional vision models
+
+Intel Macs support the lightweight OpenCV mode only: PyTorch no longer
+publishes Intel macOS builds, so the optional `--full-vision` runtime
+requires an Apple silicon Mac.
 
 Scan2Sketch does not modify the FreeCAD application bundle. The add-on and all
 helper dependencies are installed for the current user only.
@@ -44,9 +48,11 @@ python3 scripts/install_user_addon.py --copy --force --full-vision \
     --freecad-python /Applications/FreeCAD.app/Contents/Resources/bin/python
 ```
 
-If your FreeCAD user directory is not `~/Library/Application Support/FreeCAD/v1-1`,
-pass `--user-appdata-dir` with the directory shown by
-`App.getUserAppDataDir()` in FreeCAD's Python console.
+The installer asks FreeCAD (via `freecadcmd`) for the user directory that
+your FreeCAD version actually reads, so upgrades that change the versioned
+directory name are handled automatically. To override it, pass
+`--user-appdata-dir` with the directory shown by `App.getUserAppDataDir()`
+in FreeCAD's Python console.
 
 ## Lightweight OpenCV mode
 

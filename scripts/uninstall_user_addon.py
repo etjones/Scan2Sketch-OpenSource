@@ -12,7 +12,11 @@ import shutil
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install_user_addon import default_user_appdata_dir, is_scan2sketch_folder
+from install_user_addon import (
+    detect_user_appdata_dir,
+    find_freecad_python,
+    is_scan2sketch_folder,
+)
 
 
 def main(argv=None):
@@ -20,11 +24,20 @@ def main(argv=None):
         raise SystemExit("On Windows use scripts/uninstall_user_addon.ps1.")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--user-appdata-dir", default=str(default_user_appdata_dir()),
-        help="FreeCAD user application-data directory (contains Mod)",
+        "--user-appdata-dir", default="",
+        help="FreeCAD user application-data directory (contains Mod); "
+             "auto-detected via freecadcmd when omitted",
     )
     options = parser.parse_args(argv)
-    target = Path(options.user_appdata_dir).expanduser() / "Mod" / "Scan2Sketch"
+    if options.user_appdata_dir:
+        user_appdata = Path(options.user_appdata_dir).expanduser()
+    else:
+        try:
+            freecad_python = find_freecad_python("")
+        except SystemExit:
+            freecad_python = None
+        user_appdata = detect_user_appdata_dir(freecad_python)
+    target = user_appdata / "Mod" / "Scan2Sketch"
     if not target.exists() and not target.is_symlink():
         print("Scan2Sketch is not installed for this user.")
         return

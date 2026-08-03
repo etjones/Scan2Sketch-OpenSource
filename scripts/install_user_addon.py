@@ -12,9 +12,11 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +48,45 @@ def default_user_appdata_dir():
     configured = os.environ.get("XDG_DATA_HOME")
     base = Path(configured) if configured else Path.home() / ".local" / "share"
     return base / "FreeCAD" / "v1-1"
+
+
+def detect_user_appdata_dir(freecad_python):
+    """Ask the installed FreeCAD for its user data directory.
+
+    FreeCAD versions its per-user directory (v1-1, v1-2, ...), so asking
+    freecadcmd keeps the installer correct across FreeCAD upgrades. Falls
+    back to the FreeCAD 1.1 default when freecadcmd is unavailable.
+    """
+    candidates = []
+    if freecad_python is not None:
+        candidates.append(freecad_python.parent / "freecadcmd")
+    located = shutil.which("freecadcmd")
+    if located:
+        candidates.append(Path(located))
+    probe = "import FreeCAD as App\nprint('S2S_USERDATA=' + App.getUserAppDataDir())\n"
+    for freecadcmd in candidates:
+        if not freecadcmd.is_file():
+            continue
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as handle:
+            handle.write(probe)
+            script = handle.name
+        try:
+            completed = subprocess.run(
+                [str(freecadcmd), script],
+                capture_output=True, text=True, timeout=180,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        finally:
+            os.unlink(script)
+        for line in completed.stdout.splitlines():
+            if line.startswith("S2S_USERDATA="):
+                return Path(line.split("=", 1)[1])
+    print(
+        "Warning: could not query freecadcmd for the FreeCAD user directory; "
+        f"assuming {default_user_appdata_dir()}"
+    )
+    return default_user_appdata_dir()
 
 
 def find_freecad_python(explicit):
@@ -157,6 +198,12 @@ def install_full_vision_runtime(options, base_python, install_root):
         raise SystemExit(
             "CUDA is not available on macOS. Use --vision-accelerator cpu."
         )
+    if sys.platform == "darwin" and platform.machine() == "x86_64":
+        raise SystemExit(
+            "PyTorch provides no Intel macOS builds for the pinned version, so "
+            "--full-vision requires an Apple silicon Mac. Install without "
+            "--full-vision to use the lightweight OpenCV mode."
+        )
     runtime = install_root / ".venv-sam"
     helper_python = create_helper_venv(base_python, runtime)
     if options.vision_accelerator == "cuda":
@@ -227,8 +274,9 @@ def install_link(options, target):
 def parse_arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--user-appdata-dir", default=str(default_user_appdata_dir()),
-        help="FreeCAD user application-data directory (contains Mod)",
+        "--user-appdata-dir", default="",
+        help="FreeCAD user application-data directory (contains Mod); "
+             "auto-detected via freecadcmd when omitted",
     )
     parser.add_argument("--copy", action="store_true",
                         help="copy a release instead of linking this checkout")
@@ -256,9 +304,16 @@ def main(argv=None):
             "for fast local updates."
         )
     base_python = None
-    if not options.skip_runtime:
+    try:
         base_python = find_freecad_python(options.freecad_python)
-    mod_root = Path(options.user_appdata_dir).expanduser() / "Mod"
+    except SystemExit:
+        if not options.skip_runtime:
+            raise
+    if options.user_appdata_dir:
+        user_appdata = Path(options.user_appdata_dir).expanduser()
+    else:
+        user_appdata = detect_user_appdata_dir(base_python)
+    mod_root = user_appdata / "Mod"
     mod_root.mkdir(parents=True, exist_ok=True)
     target = mod_root / "Scan2Sketch"
 
