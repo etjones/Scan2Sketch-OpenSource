@@ -13,5 +13,13 @@ build/
 *.onnx
 *.3mf
 private-scans/
+.private/
+beta-release-repo/
+beta4-build/
+beta4-manual-install-test/
+beta4-release-docs/
+tmp_beta_docs/
+nuitka-crash-report*.xml
+open-source-install-test/
 environment_report.local.md
 environment_report.md

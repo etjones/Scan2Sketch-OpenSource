@@ -1,0 +1,37 @@
+name: Bug report
+description: Report a reproducible Scan2Sketch problem
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Do not attach private scans unless you are allowed to publish them.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: List every click from opening Scan2Sketch to the failure.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual result
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Scan2Sketch, FreeCAD and Windows versions
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Analysis mode
+      options: [Full vision CPU, Full vision CUDA, OpenCV only, Unknown]
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: Diagnostic report or error text
+      description: Remove any personal paths or data you do not wish to publish.

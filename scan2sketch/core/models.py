@@ -40,6 +40,8 @@ class ArcSegmentMM:
 class BSplineSegmentMM:
     interpolation_points: tuple[PointMM, ...]
     periodic: bool = False
+    initial_tangent: PointMM | None = None
+    final_tangent: PointMM | None = None
 
 
 @dataclass
@@ -120,11 +122,35 @@ def rescale_scan_geometry(geometry: ScanGeometry, mm_per_pixel: float) -> ScanGe
                     BSplineSegmentMM(
                         tuple(point(item) for item in segment.interpolation_points),
                         segment.periodic,
+                        None if segment.initial_tangent is None else point(
+                            segment.initial_tangent
+                        ),
+                        None if segment.final_tangent is None else point(
+                            segment.final_tangent
+                        ),
                     )
                 )
         loop.segments = scaled
 
     for proposal in result.metadata.get("primitive_proposals", []):
+        if proposal.get("uncertainty_mm") is not None:
+            proposal["uncertainty_mm"] *= factor
+        if proposal.get("kind") == "outer_regular_polygon":
+            polygon = proposal["polygon"]
+            for vertex in polygon.get("vertices", []):
+                vertex["x_mm"] *= factor
+                vertex["y_mm"] *= factor
+            polygon["center"]["x_mm"] *= factor
+            polygon["center"]["y_mm"] *= factor
+            for key in (
+                "across_flats_mm",
+                "rms_residual_mm",
+                "p95_residual_mm",
+                "max_residual_mm",
+            ):
+                if polygon.get(key) is not None:
+                    polygon[key] *= factor
+            continue
         primitive = proposal.get("circle") or proposal.get("line")
         if not primitive:
             continue
@@ -135,6 +161,11 @@ def rescale_scan_geometry(geometry: ScanGeometry, mm_per_pixel: float) -> ScanGe
         for key in ("radius_mm", "rms_residual_mm", "max_residual_mm"):
             if primitive.get(key) is not None:
                 primitive[key] *= factor
+    baseline = result.metadata.get("measurement_uncertainty_baseline")
+    if baseline:
+        for key in list(baseline):
+            if key.endswith("_mm"):
+                baseline[key] *= factor
     disabled = result.metadata.get("disabled_circles")
     if disabled:
         result.metadata["disabled_circles"] = [
@@ -179,6 +210,10 @@ def scan_geometry_from_dict(data: dict[str, object]) -> ScanGeometry:
                     BSplineSegmentMM(
                         tuple(point(item) for item in value["interpolation_points"]),
                         bool(value.get("periodic", False)),
+                        point(value["initial_tangent"])
+                        if value.get("initial_tangent") else None,
+                        point(value["final_tangent"])
+                        if value.get("final_tangent") else None,
                     )
                 )
             elif "midpoint" in value:

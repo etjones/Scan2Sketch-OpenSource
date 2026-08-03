@@ -14,7 +14,7 @@ import Part
 
 
 source_data = json.loads(
-    (ROOT / "build" / "hybrid-benchmark" / "wrench" / "geometry.json").read_text(
+    (ROOT / "build" / "production-suite" / "wrench-source-geometry.json").read_text(
         encoding="utf-8"
     )
 )

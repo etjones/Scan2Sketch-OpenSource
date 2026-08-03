@@ -34,26 +34,54 @@ class StabilityResult:
 
 def _boundary_disagreement(cv2, np, candidates):
     """Symmetric contour-to-contour distances, valid for concave/non-star shapes."""
+    # These values are diagnostics, not the final material edge.  Building one
+    # float distance map per full-resolution candidate can consume several GB
+    # for a 1200-dpi ruler.  Measure on a bounded working grid and convert the
+    # distances back to source pixels.
+    shapes = [getattr(candidate.mask, "shape", ()) for candidate in candidates]
+    maximum_dimension = max(
+        (max(shape[:2]) for shape in shapes if len(shape) >= 2), default=0
+    )
+    working_scale = min(1.0, 1600.0 / maximum_dimension) if maximum_dimension else 1.0
     boundaries = []
     samples = []
     for candidate in candidates:
+        mask = np.asarray(candidate.mask)
+        if mask.ndim != 2 or mask.size == 0:
+            continue
+        mask = np.ascontiguousarray((mask > 0).astype("uint8") * 255)
+        if working_scale < 1.0:
+            mask = cv2.resize(
+                mask,
+                (
+                    max(1, round(mask.shape[1] * working_scale)),
+                    max(1, round(mask.shape[0] * working_scale)),
+                ),
+                interpolation=cv2.INTER_NEAREST,
+            )
         contours, _ = cv2.findContours(
-            candidate.mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
+            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
         )
+        if not contours:
+            continue
         contour = max(contours, key=cv2.contourArea)
-        boundary = np.zeros_like(candidate.mask)
+        boundary = np.zeros_like(mask, dtype="uint8")
         cv2.drawContours(boundary, [contour], -1, 255, 1)
         points = contour[:, 0, :]
         stride = max(1, len(points) // 1200)
         boundaries.append(boundary)
         samples.append(points[::stride])
+    if len(boundaries) < 2:
+        return 0.0, 0.0, 0.0
     distances = []
     distance_maps = [
-        cv2.distanceTransform(255 - boundary, cv2.DIST_L2, 3)
+        cv2.distanceTransform(
+            np.ascontiguousarray(255 - boundary), cv2.DIST_L2, 3
+        )
         for boundary in boundaries
     ]
-    for first in range(len(candidates)):
-        for second in range(first + 1, len(candidates)):
+    for first in range(len(boundaries)):
+        for second in range(first + 1, len(boundaries)):
             first_points = samples[first]
             second_points = samples[second]
             distances.extend(
@@ -62,7 +90,7 @@ def _boundary_disagreement(cv2, np, candidates):
             distances.extend(
                 distance_maps[first][second_points[:, 1], second_points[:, 0]].tolist()
             )
-    values = np.asarray(distances, dtype=float)
+    values = np.asarray(distances, dtype=float) / working_scale
     return (
         float(np.sqrt(np.mean(values**2))),
         float(np.percentile(values, 95)),
@@ -119,7 +147,10 @@ def _radial_extent(np, mask, center, angle_count=360):
 
 def analyze_stability(cv2, np, image, bbox, centroid, expected_area):
     x, y, width, height = [int(value) for value in bbox]
-    margin = max(24, round(max(width, height) * 0.35))
+    # A percentage of the longest side is disastrous for ruler-like objects:
+    # a 200 mm part would add thousands of irrelevant columns at 1200 dpi.
+    # The refinement only needs a local band outside the selected component.
+    margin = max(24, min(256, round(max(width, height) * 0.35)))
     left = max(0, x - margin)
     top = max(0, y - margin)
     right = min(image.shape[1], x + width + margin)

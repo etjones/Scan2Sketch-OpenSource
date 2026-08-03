@@ -7,9 +7,11 @@ import time
 
 from .backends import AnalysisResult, AnalysisSettings
 from .models import PointMM, ScanGeometry
+from .mask_regularization import regularize_mask_boundary
 from .opencv_backend import OpenCVBackend
 from .primitive_fitting import fit_circle_candidate
 from .validation import validate_scan_geometry
+from .compute_device import select_torch_device
 
 
 class SAMBackend:
@@ -29,8 +31,9 @@ class SAMBackend:
         if not checkpoint.is_file():
             raise FileNotFoundError(checkpoint)
         started = time.perf_counter()
+        self.device = select_torch_device(torch)
         model = sam_model_registry["vit_b"](checkpoint=str(checkpoint))
-        model.to(device="cpu")
+        model.to(device=self.device)
         model.eval()
         self.predictor = SamPredictor(model)
         self.cv2 = cv2
@@ -50,10 +53,16 @@ class SAMBackend:
         positive_points_px=None,
         negative_points_px=None,
         mask_edits=None,
+        fit_circles=True,
+        image_bgr=None,
     ):
         cv2 = self.cv2
         np = self.np
-        image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        image = (
+            image_bgr
+            if image_bgr is not None
+            else cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        )
         if image is None:
             raise ValueError(f"Bild konnte nicht geladen werden: {image_path}")
         x, y, width, height = [int(value) for value in bbox_px]
@@ -201,6 +210,12 @@ class SAMBackend:
             key=lambda index: tuple(selection_details[index]["selection_key"]),
         )
         selected_crop = processed_candidates[selected_index]
+        selected_crop, regularization_diagnostics = regularize_mask_boundary(
+            cv2,
+            np,
+            selected_crop,
+            mm_per_pixel=calibration.mm_per_pixel,
+        )
         full_mask = np.zeros(image.shape[:2], dtype="uint8")
         full_mask[top:bottom, left:right] = selected_crop
         full_mask = self._loop_extractor.apply_mask_edits(
@@ -261,7 +276,7 @@ class SAMBackend:
                     }
                 )
         hybrid_circle_diagnostics = []
-        if negative_points_px:
+        if fit_circles and negative_points_px:
             for negative_point in negative_points_px:
                 circle, stability, circle_diagnostics = (
                 self._loop_extractor.fit_stable_hole_circle(
@@ -359,6 +374,7 @@ class SAMBackend:
             "selected_predicted_iou": float(min(1.0, max(0.0, scores[selected_index]))),
             "all_predicted_ious": [float(min(1.0, max(0.0, value))) for value in scores],
             "mask_selection_details": selection_details,
+            "mask_regularization": regularization_diagnostics,
             "mask_area_px": int(np.count_nonzero(full_mask)),
             "hybrid_circle": (
                 hybrid_circle_diagnostics[0] if hybrid_circle_diagnostics else {}

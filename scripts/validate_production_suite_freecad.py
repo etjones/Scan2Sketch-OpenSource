@@ -39,7 +39,13 @@ def accept_pending_outer_circle(geometry):
     pending = [
         item
         for item in geometry.metadata.get("primitive_proposals", [])
-        if item.get("kind") == "outer_circle" and item.get("status") == "pending"
+        if (
+            item.get("kind") == "outer_circle"
+            and item.get("status") == "pending"
+            # Ambiguous radial bands require a real user choice and must never
+            # be silently accepted by an integration test.
+            and not item.get("ambiguity_group")
+        )
     ]
     if not pending:
         return geometry, False
@@ -81,7 +87,7 @@ output = ROOT / "build" / "production-suite"
 output.mkdir(parents=True, exist_ok=True)
 backend = ExternalOpenCVBackend(ROOT)
 runtime = backend.validate_runtime()
-assert runtime["analysis_mode"] == "hybrid-sam-opencv"
+assert runtime["analysis_mode"] == "triple-hybrid-opencv-sam-hq"
 calibration = Calibration.from_dpi(300.0)
 suite = {
     "freecad_version": ".".join(App.Version()[:3]),
@@ -96,7 +102,10 @@ for case_name, image_path, selection_point in CASES:
         AnalysisSettings(simplify_tolerance_mm=0.20),
         selection_point_px=selection_point,
     )
-    assert analysis.diagnostics["backend"] == "hybrid-sam-vit-b-opencv"
+    (output / f"{case_name}-source-geometry.json").write_text(
+        analysis.geometry.to_json(), encoding="utf-8"
+    )
+    assert analysis.diagnostics["backend"] == "experimental-opencv-sam-hq-fusion"
     source = clone_geometry(analysis.geometry)
     source, circle_accepted = accept_pending_outer_circle(source)
     original = create_and_check(
@@ -155,7 +164,11 @@ for case_name, image_path, selection_point in CASES:
     item = {
         "name": case_name,
         "seconds": time.perf_counter() - started,
-        "predicted_iou": analysis.diagnostics["selected_predicted_iou"],
+        "predicted_iou": max(
+            details.get("selected_predicted_iou", 0.0)
+            for details in analysis.diagnostics.get("source_diagnostics", {}).values()
+        ),
+        "fusion_winner": analysis.diagnostics.get("fusion", {}).get("winner"),
         "outer_points": [len(loop.points) for loop in analysis.geometry.outer_loops],
         "hole_circles": sum(circle.is_hole for circle in analysis.geometry.circles),
         "outer_circle_accepted": circle_accepted,

@@ -1,0 +1,35 @@
+{
+  "measurement_date": "2026-07-15",
+  "instrument": "manual caliper",
+  "notes": [
+    "Uncertainties describe repeatability of the spoken manual measurements, not calibrated instrument accuracy.",
+    "A scanner can see a chamfer, thread entrance, reflection or shadow instead of the functional minimum diameter."
+  ],
+  "parts": {
+    "washer": {
+      "scan": "private-scans/washer.png",
+      "selection_point_px": [590, 976],
+      "measurements_mm": {
+        "outer_diameter": {"value": 24.0, "uncertainty": 0.1},
+        "inner_diameter": {"value": 13.2, "uncertainty": 0.1}
+      }
+    },
+    "nut": {
+      "scan": "private-scans/nut.png",
+      "selection_point_px": [96, 705],
+      "measurements_mm": {
+        "width_across_flats": {"value": 7.8, "uncertainty": 0.1},
+        "minimum_internal_diameter": {"value": 4.3, "uncertainty": 0.2}
+      },
+      "caveat": "The image visibly contains a wider chamfered or threaded entrance. Its image contour is not expected to equal the minimum caliper diameter."
+    },
+    "square": {
+      "scan": "private-scans/square.png",
+      "selection_point_px": [820, 1780],
+      "measurements_mm": {
+        "side_a": {"value": 25.7, "uncertainty": 0.1},
+        "side_b": {"value": 25.85, "uncertainty": 0.1}
+      }
+    }
+  }
+}

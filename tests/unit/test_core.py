@@ -21,6 +21,17 @@ from scan2sketch.core.primitive_fitting import (
 
 
 class CoreSpikeTests(unittest.TestCase):
+    def test_partial_circle_is_fitted_as_arc(self):
+        import math
+        from scan2sketch.core.primitive_fitting import fit_arc_segment
+
+        points = [
+            PointMM(3.0 * math.cos(angle), 3.0 * math.sin(angle))
+            for angle in [index * math.pi / 20 for index in range(11)]
+        ]
+        fit = fit_arc_segment(points)
+        self.assertAlmostEqual(fit.radius_mm, 3.0, places=5)
+        self.assertAlmostEqual(fit.angular_coverage_deg, 90.0, places=4)
     def test_two_point_calibration(self):
         calibration = Calibration.from_two_points((0, 0), (500, 0), 50.0)
         self.assertAlmostEqual(calibration.mm_per_pixel, 0.1)

@@ -21,6 +21,10 @@ output.mkdir(parents=True, exist_ok=True)
 image_path = output / "start_scan.png"
 image = QtGui.QImage(200, 160, QtGui.QImage.Format_RGB32)
 image.fill(QtGui.QColor(240, 240, 240))
+# 1200 dpi expressed as dots per metre. This exercises the same PNG metadata
+# route used by real scanner files instead of silently forcing a UI value.
+image.setDotsPerMeterX(round(1200.0 / 0.0254))
+image.setDotsPerMeterY(round(1200.0 / 0.0254))
 assert image.save(str(image_path))
 
 application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -35,8 +39,21 @@ assert english_dialog.grab().save(str(output / "start-en.png"))
 english_dialog.close()
 set_language_override("de_DE")
 dialog = StartDialog()
+dialog.resize(700, 560)
 dialog.show()
 application.processEvents()
+activated_steps = []
+dialog.workflow_steps.stepActivated.connect(activated_steps.append)
+for index, button in enumerate(dialog.workflow_steps.buttons):
+    assert button.isEnabled()
+    button.click()
+    application.processEvents()
+assert activated_steps == [0, 1, 2]
+assert dialog.message.text()
+assert dialog.buttons.geometry().bottom() <= dialog.height()
+assert dialog.buttons.button(
+    QtWidgets.QDialogButtonBox.Ok
+).isVisible()
 assert dialog.orthographic_guide.isChecked()
 assert dialog.orthographic_guide.diagram.isVisible()
 assert dialog.orthographic_guide.explanation_panel.isVisible()
@@ -51,7 +68,8 @@ assert dialog.orthographic_guide.diagram.isVisible()
 assert dialog.orthographic_guide.diagram.accessibleName()
 assert dialog.grab().save(str(output / "start-orthographic-guide.png"))
 dialog.image_path.setText(str(image_path))
-dialog.dpi.setValue(300.0)
+dialog._read_image_dpi()
+assert abs(dialog.dpi.value() - 1200.0) < 0.1
 dialog.create_pad.setChecked(True)
 dialog.pad_height.setValue(6.5)
 dialog.mode.setCurrentIndex(1)
@@ -59,10 +77,12 @@ dialog.xy_allowance.setValue(0.2)
 dialog._validate_and_accept()
 options = dialog.options()
 assert options.image_path == image_path
+assert options.dpi_source == "image-metadata"
 assert options.mode == "negative"
 assert options.inner_contours == "ignore"
 assert options.xy_allowance_mm == 0.2
 assert options.create_pad
 assert options.pad_height_mm == 6.5
 assert options.theme_mode == "light"
+assert options.correction_mode == "guided"
 print("Startdialog erfolgreich: Datei, Modus, Maßstab, Innenkonturen und Pad validiert")

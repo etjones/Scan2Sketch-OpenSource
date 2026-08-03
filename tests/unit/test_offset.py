@@ -47,6 +47,33 @@ class OffsetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             offset_scan_geometry(source, -0.1)
 
+    def test_concave_scan_contour_uses_robust_offset_when_miters_cross(self):
+        # Regression fixture reduced from the real wrench failure: the source
+        # is valid, while independent offset-line intersections cross.
+        source = ScanGeometry(
+            0.05,
+            [ContourLoop([
+                PointMM(1.760, 10.919),
+                PointMM(-9.378, 2.285),
+                PointMM(-4.373, 2.888),
+                PointMM(-8.845, 1.458),
+                PointMM(-9.243, -4.821),
+                PointMM(-5.288, -4.789),
+            ])],
+        )
+        self.assertTrue(validate_scan_geometry(source).valid)
+        target = offset_scan_geometry(source, 0.80)
+        self.assertTrue(validate_scan_geometry(target).valid)
+        self.assertEqual(target.metadata["xy_offset_backend"], "geos-buffer")
+        self.assertGreater(
+            abs(sum(
+                point.x_mm * target.outer_loops[0].points[(index + 1) % len(target.outer_loops[0].points)].y_mm
+                - target.outer_loops[0].points[(index + 1) % len(target.outer_loops[0].points)].x_mm * point.y_mm
+                for index, point in enumerate(target.outer_loops[0].points)
+            )),
+            0.0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

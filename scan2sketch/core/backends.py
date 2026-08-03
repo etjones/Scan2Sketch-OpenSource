@@ -13,6 +13,10 @@ from .models import ScanGeometry
 @dataclass(frozen=True)
 class AnalysisSettings:
     simplify_tolerance_mm: float = 0.20
+    # At 1200 dpi 0.03 mm is about 1.4 pixels.  The adaptive extractor uses
+    # this fine value only for holes and almost-convex technical outlines;
+    # long concave/organic parts retain the normal simplification tolerance.
+    precision_simplify_tolerance_mm: float = 0.03
     saturation_threshold: int = 35
     minimum_component_area_mm2: float = 0.25
     border_margin_px: int = 3

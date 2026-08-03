@@ -79,6 +79,29 @@ class OpenCVBackendTests(unittest.TestCase):
         self.assertEqual(selected["selection_point_px"], [470.0, 210.0])
         self.assertNotEqual(int(selected_mask[210, 470]), 0)
 
+    def test_scanner_frame_shadow_does_not_hide_the_largest_part(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        image = np.full((500, 700, 3), 245, dtype="uint8")
+        # Scanner frame plus a soft/dark bridge into the actual part.
+        cv2.rectangle(image, (0, 0), (12, 499), (65, 65, 65), -1)
+        cv2.rectangle(image, (10, 235), (100, 240), (90, 90, 90), -1)
+        cv2.rectangle(image, (95, 80), (260, 420), (90, 90, 90), -1)
+        # A central speck that must not win merely because it is isolated.
+        cv2.circle(image, (430, 250), 12, (70, 70, 70), -1)
+
+        mask, selected, _ = OpenCVBackend()._segment_saturated_object(
+            image, AnalysisSettings(), Calibration(0.1, "synthetic")
+        )
+        x, y, width, height = selected["bbox_px"]
+        self.assertLess(x, 120)
+        self.assertGreater(width, 140)
+        self.assertGreater(height, 300)
+        self.assertGreater(selected["area_px"], 50000)
+
     def test_mask_edits_add_and_remove_exact_pixel_regions(self):
         import cv2
         import numpy as np
@@ -143,6 +166,77 @@ class OpenCVBackendTests(unittest.TestCase):
         self.assertLess(left.center.x_mm, right.center.x_mm)
         self.assertAlmostEqual(left.radius_mm, 1.9, delta=0.18)
         self.assertAlmostEqual(right.radius_mm, 2.75, delta=0.18)
+
+    def test_center_anchored_circle_does_not_drift_to_one_sided_reflection(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        image = np.full((220, 220, 3), 235, dtype="uint8")
+        cv2.circle(image, (110, 105), 34, (35, 35, 35), 3)
+        cv2.ellipse(image, (110, 114), (28, 12), 0, 0, 180, (250, 250, 250), 4)
+        circle, diagnostics = OpenCVBackend().fit_center_anchored_hole_circle(
+            image,
+            (40, 35, 140, 140),
+            Calibration(0.05, "synthetic"),
+            (110, 105),
+            1.55,
+        )
+        self.assertTrue(diagnostics["accepted"])
+        self.assertAlmostEqual(circle.center.x_mm, 5.5)
+        self.assertAlmostEqual(circle.center.y_mm, (219 - 105) * 0.05)
+        self.assertAlmostEqual(circle.radius_mm, 1.8, delta=0.08)
+
+    def test_circle_material_envelope_preserves_outer_edge_and_hole(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.models import CircleMM, PointMM
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        image = np.full((320, 320, 3), 240, dtype="uint8")
+        # Contact shadow, outside bevel, material, inside bevel, open hole.
+        cv2.circle(image, (160, 160), 108, (205, 205, 205), -1)
+        cv2.circle(image, (160, 160), 100, (115, 115, 115), -1)
+        cv2.circle(image, (160, 160), 92, (55, 55, 55), -1)
+        cv2.circle(image, (160, 160), 58, (125, 125, 125), -1)
+        cv2.circle(image, (160, 160), 50, (240, 240, 240), -1)
+        calibration = Calibration(0.05, "synthetic")
+        center = PointMM(8.0, (319 - 160) * 0.05)
+        backend = OpenCVBackend()
+        outer, outer_report = backend.refine_circle_to_material_envelope(
+            image, calibration, CircleMM(center, 4.80, is_hole=False)
+        )
+        hole, hole_report = backend.refine_circle_to_material_envelope(
+            image, calibration, CircleMM(center, 2.70, is_hole=True)
+        )
+        self.assertTrue(outer_report["accepted"])
+        self.assertTrue(hole_report["accepted"])
+        self.assertAlmostEqual(outer.radius_mm, 5.0, delta=0.08)
+        self.assertAlmostEqual(hole.radius_mm, 2.5, delta=0.08)
+        self.assertGreater(outer.radius_mm, 4.80)
+        self.assertLess(hole.radius_mm, 2.70)
+
+    def test_circle_material_envelope_rejects_large_ambiguous_hole_jump(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.models import CircleMM, PointMM
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        image = np.full((320, 320, 3), 240, dtype="uint8")
+        cv2.circle(image, (160, 160), 110, (50, 50, 50), -1)
+        cv2.circle(image, (160, 160), 70, (130, 130, 130), -1)
+        cv2.circle(image, (160, 160), 55, (240, 240, 240), -1)
+        calibration = Calibration(0.05, "synthetic")
+        initial = CircleMM(PointMM(8.0, (319 - 160) * 0.05), 3.125, is_hole=True)
+        refined, report = OpenCVBackend().refine_circle_to_material_envelope(
+            image, calibration, initial
+        )
+        self.assertFalse(report["accepted"])
+        self.assertEqual(report["reason"], "ambiguous_large_adjustment")
+        self.assertEqual(refined, initial)
 
     def test_disagreement_is_localized_as_correction_section(self):
         import cv2
@@ -304,3 +398,93 @@ class OpenCVBackendTests(unittest.TestCase):
         )
         self.assertTrue(result.valid, result.issues)
         self.assertEqual(diagnostics["mask_contour_count"], 3)
+
+    def test_almost_convex_outer_loop_uses_enclosing_hull(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        mask = np.zeros((180, 180), dtype="uint8")
+        polygon = np.array(
+            [[40, 25], [140, 25], [160, 90], [140, 155], [40, 155], [20, 90]],
+            dtype="int32",
+        )
+        cv2.fillPoly(mask, [polygon], 255)
+        # A tiny raster notch must not make polygon simplification shave the
+        # whole measured edge inward.
+        cv2.rectangle(mask, (89, 25), (91, 27), 0, -1)
+        backend = OpenCVBackend()
+        outers, holes, diagnostics = backend.extract_mask_loops(
+            mask,
+            Calibration(0.05, "synthetic"),
+            AnalysisSettings(simplify_tolerance_mm=0.20),
+        )
+        self.assertEqual(len(outers), 1)
+        self.assertEqual(holes, [])
+        detail = diagnostics["mask_loop_details"][0]
+        self.assertTrue(detail["used_enclosing_hull"])
+        xs = [point.x_mm for point in outers[0].points]
+        self.assertAlmostEqual(min(xs), 1.0)
+        self.assertAlmostEqual(max(xs), 8.0)
+
+    def test_concave_outer_simplification_never_cuts_detected_material(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        mask = np.zeros((220, 260), dtype="uint8")
+        # Deliberately concave body plus a shallow outward tab that a generous
+        # ordinary RDP tolerance would cut off.
+        polygon = np.array(
+            [
+                [20, 30], [110, 30], [120, 24], [130, 30], [240, 30],
+                [240, 190], [160, 190], [160, 105], [100, 105],
+                [100, 190], [20, 190],
+            ],
+            dtype="int32",
+        )
+        cv2.fillPoly(mask, [polygon], 255)
+        backend = OpenCVBackend()
+        outers, _holes, diagnostics = backend.extract_mask_loops(
+            mask,
+            Calibration(0.05, "synthetic"),
+            AnalysisSettings(simplify_tolerance_mm=0.50),
+        )
+        detail = diagnostics["mask_loop_details"][0]
+        self.assertFalse(detail["used_enclosing_hull"])
+        safety = detail["outer_simplification_safety"]
+        self.assertLessEqual(safety["maximum_inward_px"], 1.5)
+        self.assertLess(safety["selected_epsilon_px"], safety["requested_epsilon_px"])
+        # The shallow tab's highest point survives in millimetre geometry.
+        self.assertAlmostEqual(
+            max(point.y_mm for point in outers[0].points), 9.75, places=2
+        )
+
+    def test_elongated_rounded_hole_survives_as_inner_contour(self):
+        import cv2
+        import numpy as np
+
+        from scan2sketch.core.contour_vectorization import vectorize_contour_loop
+        from scan2sketch.core.opencv_backend import OpenCVBackend
+
+        mask = np.zeros((360, 480), dtype="uint8")
+        cv2.rectangle(mask, (30, 30), (450, 330), 255, -1)
+        cv2.ellipse(mask, (240, 180), (95, 42), 18, 0, 360, 0, -1)
+
+        outers, holes, _diagnostics = OpenCVBackend().extract_mask_loops(
+            mask,
+            Calibration(0.025, "synthetic-1200dpi"),
+            AnalysisSettings(simplify_tolerance_mm=0.08),
+        )
+
+        self.assertEqual(len(outers), 1)
+        self.assertEqual(len(holes), 1)
+        xs = [point.x_mm for point in holes[0].points]
+        ys = [point.y_mm for point in holes[0].points]
+        aspect = (max(xs) - min(xs)) / (max(ys) - min(ys))
+        self.assertGreater(aspect, 1.8)
+        segment_loop, details = vectorize_contour_loop(holes[0])
+        self.assertTrue(segment_loop.closed)
+        self.assertGreater(details["result_segments"], 0)

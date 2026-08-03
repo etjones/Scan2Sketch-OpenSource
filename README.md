@@ -1,97 +1,64 @@
 # Scan2Sketch
 
-> **Early alpha:** Scan2Sketch is under active development. Do not use generated
-> geometry without checking critical dimensions and the final FreeCAD shape.
+Scan2Sketch is an open-source FreeCAD add-on that converts calibrated flatbed
+scans of flat parts into editable, validated Sketcher geometry. It can also
+create a uniform Part Design pad with a user-specified height.
 
-Scan2Sketch is a FreeCAD add-on that turns calibrated flatbed scans of flat
-parts into visually correctable, topologically validated Sketcher geometry.
-It can optionally create a uniform Part Design pad with a height entered by the
-user.
+> **Beta software:** verify critical dimensions and the final FreeCAD shape
+> before manufacturing a part.
 
-The project prioritizes valid, editable CAD geometry over a misleadingly fully
-automatic pixel trace.
+Deutsch: [README_DE.md](README_DE.md)
 
-## Current capabilities
+## Highlights
 
-- PNG, JPEG and TIFF input
-- DPI proposal and two-point calibration in millimetres
-- hybrid OpenCV/SAM contour detection with an OpenCV fallback
-- selectable target component instead of blindly choosing the largest region
-- visual mask corrections, contour smoothing and undo/redo
-- real FreeCAD lines, circles, arcs and B-splines
-- inner-contour and hole handling
-- negative-volume preparation with explicit XY clearance per side
-- topology checks before document creation
-- real `Sketcher::SketchObject` output and optional `PartDesign::Pad`
-- German UI on German systems; English UI everywhere else
-- dark, light and native FreeCAD themes
+- PNG, JPEG and TIFF input with DPI metadata and scanner calibration
+- hybrid OpenCV, SAM and Light HQ-SAM object detection with an OpenCV fallback
+- local, full-resolution material-edge refinement and uncertainty estimates
+- selectable components, holes and colour-coded smart segments
+- guided correction workflow plus an expert toolbox
+- line, circle, arc and B-spline fitting with continuity-aware smoothing
+- freehand material-edge guidance, masks, undo/redo and direct measurement
+- topology validation before creating a real `Sketcher::SketchObject`
+- optional XY clearance and `PartDesign::Pad`
+- German UI on German systems and English fallback
+- local processing: scans are not uploaded by Scan2Sketch
 
-## Important limits
+Scan2Sketch reconstructs a 2D silhouette. It does not infer hidden geometry or
+part height from a single scan.
 
-Scan2Sketch is not a general 3D scanner. A single flatbed scan supplies a 2D
-silhouette, not hidden surfaces or a part height. The experimental XY/XZ/YZ
-work currently validates shared dimensions for simple orthographic bodies, but
-the complete three-scan assistant is not enabled yet.
+## Installation
 
-Absolute accuracy depends on scanner calibration, part placement, shadows and
-the quality of the source scan. Verify critical measurements with appropriate
-tools.
+The supported environment is currently **Windows with FreeCAD 1.1.1**. Install
+from source using [INSTALL.md](INSTALL.md). The installation stays inside the
+current user's FreeCAD data directory and uses isolated Python environments;
+it does not modify FreeCAD program files or install global Python packages.
 
-## Supported development environment
+Uninstallation: [UNINSTALL.md](UNINSTALL.md).
 
-The current alpha is developed and tested with FreeCAD 1.1.1 on Windows. The
-image-analysis helper runs in a repository-local virtual environment and does
-not modify FreeCAD's Python installation or program directory.
+## Recommended scanning workflow
 
-## Install the Windows alpha
+For reproducible results, NAPS2 is recommended: select the scanner's WIA or
+TWAIN driver, save as lossless PNG, disable automatic sharpening where
+possible, and use 600 dpi for normal work or 1200 dpi for small critical
+features. Complete Scan2Sketch's calibration sequence for every DPI mode used.
+Keep the part flat against the glass and verify important dimensions with a
+caliper.
 
-1. Download `Scan2Sketch-0.2.0-alpha.2-windows.zip` from the latest GitHub
-   release and unpack it to a normal folder.
-2. Double-click `Install_Scan2Sketch.cmd`.
-3. Wait while the isolated image-analysis packages are downloaded. This can
-   take a few minutes on the first installation.
-4. Restart FreeCAD completely and select the **Scan2Sketch** workbench.
-
-The installer copies the add-on only to the current user's FreeCAD `Mod`
-directory and creates its Python environment inside that add-on folder. It
-does not install packages globally and does not modify FreeCAD program files.
-Use `Uninstall_Scan2Sketch.cmd` from the unpacked download to remove it.
-
-For source-based development installation, see
-[docs/development_setup.md](docs/development_setup.md).
-
-## Tests
-
-Core tests:
+## Development and tests
 
 ```powershell
 & '.\.venv-opencv\Scripts\python.exe' -m unittest discover -s tests -p 'test_*.py'
 ```
 
-FreeCAD integration checks use the installed `FreeCADCmd.exe`; see the scripts
-under `scripts/` and the reports under the ignored local `build/` directory.
-
-## Project status
-
-This repository is suitable for technical evaluation and early feedback. A
-Windows alpha ZIP with a user-level installer is published under **Releases**.
-It is not yet submitted to the official FreeCAD Addon Manager. Optional SAM
-model files are not bundled; the standard OpenCV analysis works without them.
-
-Suggestions and reproducible bug reports are welcome through GitHub
-**Discussions** and **Issues**.
-
-See [docs/work_plan.md](docs/work_plan.md) and
-[docs/orthographic_3d_mode.md](docs/orthographic_3d_mode.md) for the roadmap.
-
-## Privacy
-
-Scans are processed locally. The add-on does not upload images. Virtual
-environments, downloaded model files, local build reports and private benchmark
-scans are excluded from version control.
+Development setup is documented in
+[docs/development_setup.md](docs/development_setup.md). Contributions and
+reproducible issue reports are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Scan2Sketch is licensed under `LGPL-2.1-or-later`. Third-party components and
-optional model files keep their respective licenses and are not bundled unless
-explicitly documented. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Scan2Sketch is free software licensed under
+[GNU GPL v3 or later](LICENSE). The GPL permits use, modification,
+redistribution and commercial use, while requiring distributed derivative
+works to preserve the corresponding source and GPL freedoms. Third-party
+libraries and optional model weights retain their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

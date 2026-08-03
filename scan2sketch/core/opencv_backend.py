@@ -7,6 +7,7 @@ the isolated prototype dependency is missing.
 from __future__ import annotations
 
 import math
+import zlib
 from pathlib import Path
 
 from .backends import AnalysisResult, AnalysisSettings
@@ -18,6 +19,68 @@ from .opencv_stability import analyze_stability
 from .boundary_refinement import refine_stability_to_edges
 from .circle_stability import analyze_circle_stability
 from .correction_model import build_correction_sections
+
+
+def _simplify_without_removing_foreground(cv2, np, contour, epsilon_px):
+    """Simplify an outer contour while retaining every detected mask pixel.
+
+    Ramer-Douglas-Peucker bounds line distance, but it does not distinguish
+    between an outward shortcut and a chord that removes material.  Recheck
+    each candidate as a filled region and reduce the tolerance until the
+    candidate fully covers the measured silhouette.
+    """
+    x, y, width, height = cv2.boundingRect(contour)
+    padding = max(3, int(math.ceil(epsilon_px)) + 2)
+    shifted = contour.copy()
+    shifted[:, 0, 0] -= x - padding
+    shifted[:, 0, 1] -= y - padding
+    shape = (height + 2 * padding, width + 2 * padding)
+    source = np.zeros(shape, dtype="uint8")
+    cv2.fillPoly(source, [shifted], 255)
+    source_area = max(1, int(np.count_nonzero(source)))
+    attempts = []
+    tolerance = float(epsilon_px)
+    selected = shifted
+    for _attempt in range(12):
+        candidate = cv2.approxPolyDP(shifted, tolerance, True)
+        filled = np.zeros_like(source)
+        cv2.fillPoly(filled, [candidate], 255)
+        removed = (source > 0) & (filled == 0)
+        removed_pixels = int(np.count_nonzero(removed))
+        if removed_pixels:
+            distance_to_candidate = cv2.distanceTransform(
+                (filled == 0).astype("uint8"), cv2.DIST_L2, 5
+            )
+            maximum_inward_px = float(distance_to_candidate[removed].max())
+        else:
+            maximum_inward_px = 0.0
+        removed_fraction = removed_pixels / source_area
+        attempts.append(
+            {
+                "epsilon_px": tolerance,
+                "point_count": int(len(candidate)),
+                "removed_pixels": removed_pixels,
+                "removed_fraction": removed_fraction,
+                "maximum_inward_px": maximum_inward_px,
+            }
+        )
+        selected = candidate
+        # A one-raster-pixel ambiguity is the physical resolution limit of the
+        # binary mask.  Requiring literal zero loss makes long organic parts
+        # retain thousands of pixel steps and can invalidate CAD offsets.
+        if maximum_inward_px <= 1.5 and removed_fraction <= 0.005:
+            break
+        tolerance *= 0.5
+    selected = selected.copy()
+    selected[:, 0, 0] += x - padding
+    selected[:, 0, 1] += y - padding
+    return selected, {
+        "requested_epsilon_px": float(epsilon_px),
+        "selected_epsilon_px": attempts[-1]["epsilon_px"],
+        "removed_pixels": attempts[-1]["removed_pixels"],
+        "maximum_inward_px": attempts[-1]["maximum_inward_px"],
+        "attempts": attempts,
+    }
 
 
 class OpenCVBackend:
@@ -33,6 +96,7 @@ class OpenCVBackend:
             ) from exc
         self.cv2 = cv2
         self.np = np
+        self._hole_circle_cache = {}
 
     @staticmethod
     def _touches_border(stats, width: int, height: int, margin: int) -> bool:
@@ -69,6 +133,22 @@ class OpenCVBackend:
         selectable_with_masks = []
         for strategy, raw_mask in strategies:
             mask = raw_mask.astype("uint8") * 255
+            # Flatbed scans commonly contain a dark lid/glass frame along one
+            # image edge. A soft object shadow can connect the real part to
+            # that frame, after which the complete (and usually largest)
+            # component used to be rejected as border-touching. Border-
+            # touching geometry is unsupported anyway, so remove a narrow
+            # physical frame guard before connected-component extraction.
+            height, width = mask.shape
+            frame_guard = max(
+                int(settings.border_margin_px) + 1,
+                int(round(min(width, height) * 0.006)),
+            )
+            frame_guard = min(frame_guard, max(1, min(width, height) // 20))
+            mask[:frame_guard, :] = 0
+            mask[-frame_guard:, :] = 0
+            mask[:, :frame_guard] = 0
+            mask[:, -frame_guard:] = 0
             close_size = 21 if strategy == "local-contrast" else 11
             mask = cv2.morphologyEx(
                 mask,
@@ -82,8 +162,12 @@ class OpenCVBackend:
                 cv2.MORPH_OPEN,
                 cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
             )
+            # Morphology can regrow one pixel into the protected frame.
+            mask[:frame_guard, :] = 0
+            mask[-frame_guard:, :] = 0
+            mask[:, :frame_guard] = 0
+            mask[:, -frame_guard:] = 0
             count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
-            height, width = mask.shape
             strategy_candidates = []
             for index in range(1, count):
                 area = int(stats[index, cv2.CC_STAT_AREA])
@@ -101,9 +185,20 @@ class OpenCVBackend:
                 }
                 strategy_candidates.append(candidate)
                 all_candidates.append(candidate)
-                if not candidate["touches_border"]:
+                # A local-contrast mask can describe most of a gently shaded
+                # scanner bed after the frame guard is removed. It is not a
+                # selectable object and would swallow click selection as well.
+                background_sized = area >= width * height * 0.48
+                if not candidate["touches_border"] and not background_sized:
+                    x, y, box_width, box_height = candidate["bbox_px"]
+                    roi_labels = labels[
+                        y : y + box_height, x : x + box_width
+                    ]
                     selectable_with_masks.append(
-                        (candidate, (labels == index).astype("uint8") * 255)
+                        (
+                            candidate,
+                            (roi_labels == index).astype("uint8") * 255,
+                        )
                     )
         if not selectable_with_masks:
             raise ValueError("Keine geeignete, vom Bildrand getrennte Region erkannt.")
@@ -122,7 +217,16 @@ class OpenCVBackend:
             hits = [
                 item
                 for item in selectable_with_masks
-                if item[1][target_y, target_x] != 0
+                if (
+                    item[0]["bbox_px"][0] <= target_x
+                    < item[0]["bbox_px"][0] + item[0]["bbox_px"][2]
+                    and item[0]["bbox_px"][1] <= target_y
+                    < item[0]["bbox_px"][1] + item[0]["bbox_px"][3]
+                    and item[1][
+                        target_y - item[0]["bbox_px"][1],
+                        target_x - item[0]["bbox_px"][0],
+                    ] != 0
+                )
             ]
             if not hits:
                 raise ValueError(
@@ -132,6 +236,10 @@ class OpenCVBackend:
             selected = dict(selected)
             selected["selected_by_click"] = True
             selected["selection_point_px"] = [float(target_x), float(target_y)]
+        full_component = np.zeros(image.shape[:2], dtype="uint8")
+        x, y, box_width, box_height = selected["bbox_px"]
+        full_component[y : y + box_height, x : x + box_width] = component
+        component = full_component
         return component, selected, all_candidates
 
     def apply_mask_edits(self, mask, edits, calibration):
@@ -168,17 +276,46 @@ class OpenCVBackend:
         np = self.np
         x, y, width, height = bbox
         gray = cv2.cvtColor(image[y : y + height, x : x + width], cv2.COLOR_BGR2GRAY)
+        cache_key = (
+            zlib.crc32(gray.tobytes()),
+            tuple(map(int, bbox)),
+            image.shape[:2],
+            round(float(calibration.mm_per_pixel), 12),
+            None if target_px is None else tuple(round(float(v), 3) for v in target_px),
+        )
+        cached = self._hole_circle_cache.get(cache_key)
+        if cached is not None:
+            circle, diagnostics = cached
+            return circle, {**diagnostics, "cache_hit": True}
         blurred = cv2.GaussianBlur(gray, (5, 5), 1.2)
-        minimum_radius = max(3, round(min(width, height) * 0.06))
+        # Hough only proposes a coarse centre/radius. Running it at 1200 dpi is
+        # cubic-ish expensive and adds no metrology because the selected circle
+        # is refined again against original-resolution edge samples below.
+        hough_scale = 1.0
+        if hough_scale < 0.999:
+            hough_gray = cv2.resize(
+                blurred,
+                None,
+                fx=hough_scale,
+                fy=hough_scale,
+                interpolation=cv2.INTER_AREA,
+            )
+        else:
+            hough_gray = blurred
+        hough_height, hough_width = hough_gray.shape
+        minimum_radius = max(3, round(min(hough_width, hough_height) * 0.06))
         # A hole must be materially smaller than the selected object's outer
         # silhouette. The former 0.36 limit admitted a round washer's complete
         # outer edge as a false "hole" candidate.
-        maximum_radius = max(minimum_radius + 1, round(min(width, height) * 0.31))
+        maximum_radius = max(
+            minimum_radius + 1,
+            round(min(hough_width, hough_height) * 0.31),
+        )
         circles = cv2.HoughCircles(
-            blurred,
+            hough_gray,
             cv2.HOUGH_GRADIENT,
             dp=1,
-            minDist=max(8, min(width, height) // 6),
+            minDist=max(8, min(hough_width, hough_height) // 6),
             param1=100,
             param2=25,
             minRadius=minimum_radius,
@@ -187,9 +324,12 @@ class OpenCVBackend:
         if circles is None:
             return None, {"circle_candidates": 0}
         target = (
-            np.array([float(target_px[0] - x), float(target_px[1] - y)])
+            np.array([
+                float(target_px[0] - x) * hough_scale,
+                float(target_px[1] - y) * hough_scale,
+            ])
             if target_px is not None
-            else np.array([width / 2.0, height / 2.0])
+            else np.array([hough_width / 2.0, hough_height / 2.0])
         )
         candidates = [tuple(float(value) for value in circle) for circle in circles[0]]
         # Prefer a circle close to the object centre; radius is only a secondary tie-breaker.
@@ -200,6 +340,9 @@ class OpenCVBackend:
                 -circle[2],
             ),
         )
+        local_x /= hough_scale
+        local_y /= hough_scale
+        radius /= hough_scale
         edges = cv2.Canny(blurred, 60, 140)
         edge_y, edge_x = np.nonzero(edges)
         distances = np.sqrt((edge_x - local_x) ** 2 + (edge_y - local_y) ** 2)
@@ -229,10 +372,14 @@ class OpenCVBackend:
             if keep
         ]
         refined = refine_circle(edge_points_mm, circle) if len(edge_points_mm) >= 6 else circle
-        return refined, {
+        diagnostics = {
             "circle_candidates": len(candidates),
             "circle_center_px": [x + local_x, y + local_y],
             "circle_radius_px": radius,
+            "hough_scale": hough_scale,
+            "hough_effective_dpi": (
+                25.4 / calibration.mm_per_pixel * hough_scale
+            ),
             "circle_edge_samples": int(len(near)),
             "circle_refined": len(edge_points_mm) >= 6,
             "circle_refined_center_mm": [refined.center.x_mm, refined.center.y_mm],
@@ -240,6 +387,10 @@ class OpenCVBackend:
             "circle_refined_rms_residual_mm": refined.rms_residual_mm,
             "circle_refined_max_residual_mm": refined.max_residual_mm,
         }
+        self._hole_circle_cache[cache_key] = (refined, diagnostics)
+        if len(self._hole_circle_cache) > 8:
+            self._hole_circle_cache.pop(next(iter(self._hole_circle_cache)))
+        return refined, {**diagnostics, "cache_hit": False}
 
     def fit_stable_hole_circle(self, image, bbox, calibration, target_px=None):
         """Return a measured circle and stability evidence for hybrid backends."""
@@ -256,6 +407,198 @@ class OpenCVBackend:
         except ValueError as exc:
             diagnostics["circle_stability_error"] = str(exc)
             return circle, None, diagnostics
+
+    def fit_center_anchored_hole_circle(
+        self, image, bbox, calibration, center_px, initial_radius_mm
+    ):
+        """Fit a circular edge while keeping a trusted symmetry centre fixed."""
+        cv2, np = self.cv2, self.np
+        x, y, width, height = [int(value) for value in bbox]
+        gray = cv2.cvtColor(image[y : y + height, x : x + width], cv2.COLOR_BGR2GRAY)
+        edges = cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 1.2), 45, 110)
+        edge_y, edge_x = np.nonzero(edges)
+        local_x = float(center_px[0]) - x
+        local_y = float(center_px[1]) - y
+        distances = np.hypot(edge_x - local_x, edge_y - local_y)
+        angles = np.arctan2(edge_y - local_y, edge_x - local_x) % (2.0 * math.pi)
+        initial_px = float(initial_radius_mm / calibration.mm_per_pixel)
+        candidates = []
+        for radius in np.arange(max(3.0, initial_px * 0.72), initial_px * 1.35, 0.5):
+            keep = np.abs(distances - radius) <= 1.5
+            if not np.any(keep):
+                continue
+            occupied = np.unique(
+                np.floor(angles[keep] / (2.0 * math.pi) * 36).astype(int)
+            )
+            coverage = float(len(occupied) / 36.0)
+            radial = distances[keep]
+            rms_px = float(np.sqrt(np.mean((radial - radius) ** 2)))
+            candidates.append((coverage - 0.03 * rms_px, coverage, radius, radial))
+        if not candidates:
+            return None, {"accepted": False, "reason": "no_edge_candidates"}
+        _score, coverage, radius, radial = max(candidates, key=lambda item: item[0])
+        if coverage < 0.70:
+            return None, {"accepted": False, "coverage": coverage}
+        radius = float(np.median(radial))
+        residuals_mm = (radial - radius) * calibration.mm_per_pixel
+        circle = CircleMM(
+            PointMM(
+                float(center_px[0]) * calibration.mm_per_pixel,
+                float(image.shape[0] - 1 - center_px[1]) * calibration.mm_per_pixel,
+            ),
+            radius * calibration.mm_per_pixel,
+            is_hole=True,
+            rms_residual_mm=float(np.sqrt(np.mean(residuals_mm**2))),
+            max_residual_mm=float(np.max(np.abs(residuals_mm))),
+        )
+        return circle, {
+            "accepted": True,
+            "coverage": coverage,
+            "radius_px": radius,
+            "center_px": [float(center_px[0]), float(center_px[1])],
+        }
+
+    def refine_circle_to_material_envelope(
+        self,
+        image,
+        calibration,
+        circle,
+        *,
+        maximum_search_mm=0.65,
+    ):
+        """Select the material-preserving edge from concentric image edges.
+
+        A polished or chamfered part commonly produces two strong circular
+        edges.  A generic strongest-edge fit can consequently cut into the
+        material: it chooses the inner bevel for an outside boundary or the
+        outer bevel for a hole.  Scan2Sketch's silhouette convention is the
+        opposite and deterministic: use the outermost supported edge outside
+        the part and the innermost supported edge around a hole.
+
+        The centre remains fixed.  This prevents text, one-sided reflections
+        and thread highlights from moving an otherwise symmetric circle.
+        """
+        cv2, np = self.cv2, self.np
+        if circle is None or circle.radius_mm <= 0 or calibration.mm_per_pixel <= 0:
+            return circle, {"accepted": False, "reason": "invalid_circle"}
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype("float32")
+        gray = cv2.GaussianBlur(gray, (0, 0), 1.0)
+        gradient_x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gradient_y = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        center_x = circle.center.x_mm / calibration.mm_per_pixel
+        center_y = image.shape[0] - 1 - circle.center.y_mm / calibration.mm_per_pixel
+        initial_radius_px = circle.radius_mm / calibration.mm_per_pixel
+        search_px = min(
+            maximum_search_mm / calibration.mm_per_pixel,
+            initial_radius_px * 0.18,
+            96.0,
+        )
+        if search_px < 1.0:
+            return circle, {"accepted": False, "reason": "search_too_small"}
+        offsets = np.arange(-search_px, search_px + 0.001, 0.25)
+        angles = np.linspace(0.0, 2.0 * math.pi, 720, endpoint=False).astype("float32")
+        cosine, sine = np.cos(angles), np.sin(angles)
+        raw_scores = []
+        coverages = []
+        for offset in offsets:
+            radius = initial_radius_px + float(offset)
+            map_x = (center_x + radius * cosine).reshape(1, -1).astype("float32")
+            map_y = (center_y + radius * sine).reshape(1, -1).astype("float32")
+            radial = (
+                cv2.remap(gradient_x, map_x, map_y, cv2.INTER_LINEAR) * cosine
+                + cv2.remap(gradient_y, map_x, map_y, cv2.INTER_LINEAR) * sine
+            )
+            magnitude = np.abs(radial).ravel()
+            raw_scores.append(float(np.median(magnitude)))
+            coverages.append(float(np.mean(magnitude >= 24.0)))
+        scores = np.convolve(
+            np.asarray(raw_scores, dtype="float64"),
+            np.asarray([1.0, 2.0, 3.0, 2.0, 1.0]) / 9.0,
+            mode="same",
+        )
+        peak_indices = [
+            index
+            for index in range(2, len(scores) - 2)
+            if scores[index] >= scores[index - 1]
+            and scores[index] >= scores[index + 1]
+        ]
+        strongest = float(np.max(scores))
+        supported = [
+            index
+            for index in peak_indices
+            if scores[index] >= max(24.0, strongest * 0.42)
+            and coverages[index] >= 0.52
+        ]
+        supported_candidates = [
+            {
+                "radius_mm": circle.radius_mm + float(offsets[index]) * calibration.mm_per_pixel,
+                "offset_mm": float(offsets[index]) * calibration.mm_per_pixel,
+                "edge_score": float(scores[index]),
+                "angular_coverage": float(coverages[index]),
+            }
+            for index in supported
+        ]
+        if not supported:
+            return circle, {
+                "accepted": False,
+                "reason": "no_supported_material_edge",
+                "strongest_score": strongest,
+                "supported_candidates": supported_candidates,
+            }
+        selected = min(supported) if circle.is_hole else max(supported)
+        movement_px = float(offsets[selected])
+        movement_mm = movement_px * calibration.mm_per_pixel
+        # The envelope rule must never remove material. A hole may only shrink
+        # and an outside circle may only grow. Large hole changes are typically
+        # a chamfer/thread ambiguity and require explicit visual confirmation.
+        direction_is_safe = movement_mm <= 0.0 if circle.is_hole else movement_mm >= 0.0
+        automatic_limit_mm = 0.25 if circle.is_hole else 0.50
+        if not direction_is_safe or abs(movement_mm) > automatic_limit_mm:
+            return circle, {
+                "accepted": False,
+                "reason": (
+                    "opposite_to_material_envelope"
+                    if not direction_is_safe
+                    else "ambiguous_large_adjustment"
+                ),
+                "strategy": "innermost" if circle.is_hole else "outermost",
+                "initial_radius_mm": circle.radius_mm,
+                "candidate_radius_mm": circle.radius_mm + movement_mm,
+                "candidate_movement_mm": movement_mm,
+                "automatic_limit_mm": automatic_limit_mm,
+                "supported_peak_count": len(supported),
+                "supported_offsets_mm": [
+                    float(offsets[index] * calibration.mm_per_pixel)
+                    for index in supported
+                ],
+                "supported_candidates": supported_candidates,
+            }
+        # Do not modify a single-edge profile merely because sampling placed
+        # its peak a fraction of a pixel away from the existing circle.
+        if len(supported) == 1 and abs(movement_px) < 0.75:
+            movement_px = 0.0
+        refined = CircleMM(
+            circle.center,
+            circle.radius_mm + movement_px * calibration.mm_per_pixel,
+            circle.is_hole,
+            circle.rms_residual_mm,
+            circle.max_residual_mm,
+        )
+        return refined, {
+            "accepted": True,
+            "strategy": "innermost" if circle.is_hole else "outermost",
+            "initial_radius_mm": circle.radius_mm,
+            "refined_radius_mm": refined.radius_mm,
+            "movement_mm": movement_px * calibration.mm_per_pixel,
+            "supported_peak_count": len(supported),
+            "supported_offsets_mm": [
+                float(offsets[index] * calibration.mm_per_pixel)
+                for index in supported
+            ],
+            "supported_candidates": supported_candidates,
+            "selected_score": float(scores[selected]),
+            "selected_coverage": coverages[selected],
+        }
 
     def extract_mask_loops(self, mask, calibration, settings=AnalysisSettings()):
         """Extract nested loops by contour depth; even=outer, odd=hole."""
@@ -283,7 +626,42 @@ class OpenCVBackend:
             while parent >= 0:
                 depth += 1
                 parent = int(hierarchy[0][parent][3])
-            simplified = cv2.approxPolyDP(contour, epsilon_px, True)
+            is_hole = depth % 2 == 1
+            contour_for_simplification = contour
+            hull_area = float(abs(cv2.contourArea(cv2.convexHull(contour))))
+            contour_area = float(abs(cv2.contourArea(contour)))
+            convexity_ratio = contour_area / hull_area if hull_area > 0 else 0.0
+            # approxPolyDP may legally cut as much material as its tolerance.
+            # For an almost-convex technical silhouette (nut, rectangular
+            # plate, regular polygon), simplify the enclosing pixel hull
+            # instead.  This preserves the measured outside envelope while
+            # genuinely concave parts such as a wrench keep their recesses.
+            used_enclosing_hull = bool(not is_hole and convexity_ratio >= 0.985)
+            local_epsilon_px = epsilon_px
+            # Round holes and almost-convex technical outlines benefit from
+            # sub-pixel-scale support points before primitive fitting. Keep
+            # the coarser tolerance for long organic/concave outlines so the
+            # correction canvas and CAD offset remain tractable.
+            if is_hole or used_enclosing_hull:
+                local_epsilon_px = min(
+                    epsilon_px,
+                    settings.precision_simplify_tolerance_mm
+                    / calibration.mm_per_pixel,
+                )
+            simplification_safety = None
+            if used_enclosing_hull:
+                contour_for_simplification = cv2.convexHull(contour)
+                simplified = cv2.approxPolyDP(
+                    contour_for_simplification, local_epsilon_px, True
+                )
+            elif not is_hole:
+                simplified, simplification_safety = _simplify_without_removing_foreground(
+                    cv2, self.np, contour_for_simplification, local_epsilon_px
+                )
+            else:
+                simplified = cv2.approxPolyDP(
+                    contour_for_simplification, local_epsilon_px, True
+                )
             points = [
                 PointMM(
                     float(point[0][0]) * calibration.mm_per_pixel,
@@ -291,7 +669,6 @@ class OpenCVBackend:
                 )
                 for point in simplified
             ]
-            is_hole = depth % 2 == 1
             # Normalize orientation in the millimetre coordinate system.
             area = signed_area(points)
             if (not is_hole and area < 0) or (is_hole and area > 0):
@@ -304,7 +681,13 @@ class OpenCVBackend:
                     "depth": depth,
                     "is_hole": is_hole,
                     "raw_points": int(len(contour)),
-                    "simplified_points": int(len(simplified)),
+                      "simplified_points": int(len(simplified)),
+                      "convexity_ratio": convexity_ratio,
+                      "used_enclosing_hull": used_enclosing_hull,
+                      "outer_simplification_safety": simplification_safety,
+                      "effective_simplify_tolerance_mm": (
+                          local_epsilon_px * calibration.mm_per_pixel
+                      ),
                 }
             )
         return outer_loops, inner_loops, {
@@ -341,6 +724,7 @@ class OpenCVBackend:
             self.np,
             initial_stability,
             maximum_movement_px=4.0 / calibration.mm_per_pixel,
+            mm_per_pixel=calibration.mm_per_pixel,
         )
         component = self.np.zeros(image.shape[:2], dtype="uint8")
         origin_x, origin_y = refined_stability.roi_origin_px

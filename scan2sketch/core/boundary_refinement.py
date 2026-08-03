@@ -38,6 +38,7 @@ def snap_mask_to_first_edge(
     *,
     maximum_movement_px,
     gradient_threshold=30.0,
+    mm_per_pixel=None,
 ):
     """Move each outer-boundary sample inward to the first strong edge.
 
@@ -63,8 +64,9 @@ def snap_mask_to_first_edge(
     tangent_span = max(8, min(16, count // 100))
     normals = []
     raw_movements = []
-    # Four millimetres is the physical safety limit.  The pixel cap keeps
-    # synthetic/low-scale inputs from searching across the whole part.
+    # Never allow an automatic correction to search across a large fraction
+    # of a small part. At 1200 dpi this is about one millimetre; larger shadow
+    # ambiguities must remain visible for review instead of silently shrinking.
     maximum_movement_px = max(1, min(48, int(round(maximum_movement_px))))
     for index, point in enumerate(contour):
         tangent = (
@@ -118,7 +120,9 @@ def snap_mask_to_first_edge(
     )
 
 
-def refine_stability_to_edges(cv2, np, initial, *, maximum_movement_px):
+def refine_stability_to_edges(
+    cv2, np, initial, *, maximum_movement_px, mm_per_pixel=None
+):
     refined_candidates = []
     candidate_diagnostics = []
     # The bootstrap candidates deliberately span very different threshold
@@ -133,16 +137,21 @@ def refine_stability_to_edges(cv2, np, initial, *, maximum_movement_px):
             initial.consensus_mask,
             maximum_movement_px=maximum_movement_px,
             gradient_threshold=gradient_threshold,
+            mm_per_pixel=mm_per_pixel,
         )
-        refined_candidates.append(
-            MaskCandidate(
-                name=f"Erste harte Kante G{gradient_threshold:.0f}",
-                family="edge-snapped",
-                mask=mask,
-                area_px=int(np.count_nonzero(mask)),
+        area_px = int(np.count_nonzero(mask))
+        if area_px > 0:
+            refined_candidates.append(
+                MaskCandidate(
+                    name=f"Erste harte Kante G{gradient_threshold:.0f}",
+                    family="edge-snapped",
+                    mask=mask,
+                    area_px=area_px,
+                )
             )
-        )
         candidate_diagnostics.append(diagnostics)
+    if not refined_candidates:
+        return initial, candidate_diagnostics
     stack = np.stack([candidate.mask > 0 for candidate in refined_candidates], axis=0)
     votes = stack.sum(axis=0)
     consensus = (votes >= math.ceil(len(refined_candidates) / 2)).astype("uint8") * 255

@@ -28,6 +28,8 @@ def create_pad(document, body, sketch, height_mm: float, name: str = "ScanPad") 
         pad.Length2 = float(height_mm)
         pad.Type = 0
         pad.Reversed = False
+        if "Refine" in pad.PropertiesList:
+            pad.Refine = True
         body.addObject(pad)
         document.recompute()
         if pad.Shape.isNull():

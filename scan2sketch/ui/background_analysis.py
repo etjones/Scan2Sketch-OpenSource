@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from ..i18n import tr
+from ..diagnostics import log_exception
 
 try:
     from PySide import QtCore, QtWidgets
@@ -28,6 +29,7 @@ if QtCore is not None:
             try:
                 self.succeeded.emit(self._operation())
             except Exception as exc:
+                log_exception("background-operation", exc)
                 self.failed.emit(str(exc))
             finally:
                 self.finished.emit()
@@ -83,6 +85,14 @@ if QtCore is not None:
         thread.deleteLater()
 
         if state["cancelled"]:
+            # QProgressDialog can deliver its cancelled signal once more while
+            # closing, after the worker already cleared its own token. Give a
+            # reusable backend a deliberate lifecycle hook so the next scan is
+            # never cancelled by that stale event.
+            owner = getattr(cancel_callback, "__self__", None)
+            clear_cancel = getattr(owner, "clear_cancel_request", None)
+            if clear_cancel is not None:
+                clear_cancel()
             raise RuntimeError(tr("analysis.cancelled"))
         if state["error"] is not None:
             raise RuntimeError(state["error"])

@@ -28,7 +28,7 @@ Gui.getMainWindow = lambda: main
 page = show_welcome_page()
 application.processEvents()
 assert page.isVisible()
-assert page.windowTitle() == "Scan2Sketch"
+assert page.windowTitle() == "Scan2Sketch Beta"
 assert page.start_button.text() == "Analyze scan"
 assert mdi.subWindowList()
 assert mdi.subWindowList()[0].widget() is page

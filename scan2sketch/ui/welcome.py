@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..i18n import tr
 from .theme import apply_theme, current_theme_mode
+from .icons import WorkflowSteps, set_button_icon
 
 try:
     from PySide import QtCore, QtGui, QtWidgets
@@ -51,6 +52,12 @@ if QtWidgets is not None:
             root = QtWidgets.QVBoxLayout(self)
             root.setContentsMargins(48, 38, 48, 38)
             root.addStretch(1)
+            self.workflow_steps = WorkflowSteps((
+                tr("setup.step_calibrate"), tr("setup.step_analyze"),
+                tr("setup.step_create")
+            ), active=1)
+            self.workflow_steps.stepActivated.connect(lambda _step: self._start())
+            root.addWidget(self.workflow_steps)
             card = QtWidgets.QGroupBox()
             card.setMaximumWidth(820)
             card_layout = QtWidgets.QHBoxLayout(card)
@@ -66,6 +73,7 @@ if QtWidgets is not None:
             body.setStyleSheet("font-size: 14px;")
             copy.addWidget(body)
             self.start_button = QtWidgets.QPushButton(tr("welcome.action"))
+            set_button_icon(self.start_button, "scan", 24)
             self.start_button.setObjectName("primaryButton")
             self.start_button.setMinimumHeight(46)
             self.start_button.clicked.connect(self._start)

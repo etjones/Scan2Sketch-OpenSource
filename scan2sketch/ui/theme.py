@@ -116,6 +116,48 @@ def apply_theme(widget, mode: str):
             subcontrol-origin: margin; left: 12px; padding: 0 5px;
             color: {colors.text};
         }}
+        QWidget#scan2sketchSidebar, QWidget#scan2sketchPage {{
+            background: {colors.window}; color: {colors.text};
+        }}
+        QLabel, QCheckBox, QRadioButton {{
+            color: {colors.text}; background: transparent;
+        }}
+        QTabWidget::pane {{
+            background: {colors.window}; border: 1px solid {colors.border};
+            border-radius: 6px;
+        }}
+        QTabBar::tab {{
+            background: {colors.raised}; color: {colors.text};
+            border: 1px solid {colors.border}; padding: 8px 12px;
+        }}
+        QTabBar::tab:selected {{
+            background: {colors.card}; color: {colors.accent};
+            border-bottom-color: {colors.card};
+        }}
+        QToolBox {{
+            background: {colors.window}; color: {colors.text};
+            border: 0;
+        }}
+        QToolBox::tab {{
+            background: {colors.raised}; color: {colors.text};
+            border: 1px solid {colors.border}; border-radius: 5px;
+            padding: 9px 10px; font-weight: 600;
+        }}
+        QToolBox::tab:selected {{
+            background: {colors.card}; color: {colors.accent};
+            border-color: {colors.accent};
+        }}
+        QSplitter::handle {{ background: {colors.border}; }}
+        QScrollBar:vertical, QScrollBar:horizontal {{
+            background: {colors.window}; border: 0; margin: 0;
+        }}
+        QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{
+            background: {colors.border}; border-radius: 4px; min-height: 24px;
+            min-width: 24px;
+        }}
+        QScrollBar::add-line, QScrollBar::sub-line {{
+            width: 0; height: 0;
+        }}
         QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
             min-height: 30px; padding: 2px 8px; background: {colors.input};
             color: {colors.text}; border: 1px solid {colors.border}; border-radius: 6px;
@@ -135,6 +177,52 @@ def apply_theme(widget, mode: str):
             border-color: {colors.accent};
         }}
         QPushButton#primaryButton:hover {{ background: {colors.accent_hover}; }}
+        QFrame#workflowSteps {{
+            background: {colors.card}; border: 1px solid {colors.accent};
+            border-radius: 10px;
+        }}
+        QToolButton#workflowStep {{
+            min-height: 42px; padding: 5px 10px;
+            border: 1px solid transparent; border-radius: 8px;
+            background: transparent; text-align: left;
+        }}
+        QToolButton#workflowStep:hover {{
+            background: {colors.raised}; border-color: {colors.accent};
+        }}
+        QToolButton#workflowStep[active="true"] {{
+            background: {colors.raised}; border-color: {colors.accent};
+            font-weight: 600;
+        }}
+        QToolButton#workflowStep:disabled {{ color: {colors.muted}; }}
+        QFrame#calibrationLock {{
+            background: {colors.raised}; border: 2px solid {colors.accent};
+            border-radius: 10px;
+        }}
+        QLabel#workflowArrow {{
+            color: {colors.accent}; font-size: 24px; font-weight: 700;
+        }}
+        QLabel#qualityHeadline {{
+            color: {colors.accent}; font-size: 16px; font-weight: 650;
+            padding-bottom: 3px;
+        }}
+        QLabel#reviewProgress {{
+            color: {colors.muted}; font-size: 12px; padding-bottom: 4px;
+        }}
+        QLabel#assistantStep {{
+            color: {colors.accent}; font-size: 15px; font-weight: 650;
+            padding-right: 8px;
+        }}
+        QLabel#assistantQuestion {{
+            color: {colors.text}; font-size: 13px;
+        }}
+        QProgressBar#assistantProgress {{
+            min-height: 22px; color: {colors.text}; text-align: center;
+            background: {colors.input}; border: 1px solid {colors.border};
+            border-radius: 6px;
+        }}
+        QProgressBar#assistantProgress::chunk {{
+            background: {colors.accent}; border-radius: 5px;
+        }}
         QPushButton:disabled {{ color: {colors.muted}; border-color: {colors.border}; }}
         QListWidget {{
             background: {colors.card}; color: {colors.text};
@@ -146,6 +234,19 @@ def apply_theme(widget, mode: str):
         }}
         QSplitter::handle {{ background: {colors.border}; width: 1px; }}
         QCheckBox {{ spacing: 7px; }}
+        QTabWidget::pane {{
+            border: 1px solid {colors.border}; border-radius: 8px;
+            background: {colors.card}; top: -1px;
+        }}
+        QTabBar::tab {{
+            background: {colors.raised}; color: {colors.muted};
+            padding: 8px 10px; border: 1px solid {colors.border};
+            border-bottom: none;
+        }}
+        QTabBar::tab:selected {{
+            background: {colors.card}; color: {colors.accent};
+            font-weight: 650;
+        }}
         QToolTip {{
             background: {colors.card}; color: {colors.text};
             border: 1px solid {colors.border}; padding: 5px;

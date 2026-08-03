@@ -6,6 +6,53 @@ from copy import deepcopy
 import math
 
 from .models import BSplineSegmentMM, LineSegmentMM, PointMM, SegmentLoop
+from .models import ArcSegmentMM
+from .cad_primitives import deserialize_segment_loop
+
+
+def _segment_loop_from_hybrid_plan(plan):
+    """Preserve reviewed smart-segment boundaries as local CAD edges."""
+    selected = []
+    for section in plan.get("sections", []):
+        candidate = next(
+            item for item in section["candidates"]
+            if item["id"] == section["selected_candidate_id"]
+        )
+        points = [PointMM(float(x), float(y)) for x, y in candidate["points_mm"]]
+        if len(points) < 2:
+            raise ValueError("Ein Smart-Segment besitzt zu wenige Punkte.")
+        selected.append((points, candidate))
+    if not selected:
+        raise ValueError("Der Smart-Segment-Plan ist leer.")
+    junctions = []
+    for index, (points, candidate) in enumerate(selected):
+        following, following_candidate = selected[(index + 1) % len(selected)]
+        if candidate.get("locks_endpoints"):
+            junctions.append(points[-1])
+        elif following_candidate.get("locks_endpoints"):
+            junctions.append(following[0])
+        else:
+            junctions.append(PointMM(
+                (points[-1].x_mm + following[0].x_mm) * 0.5,
+                (points[-1].y_mm + following[0].y_mm) * 0.5,
+            ))
+    segments = []
+    for index, (points, candidate) in enumerate(selected):
+        adjusted = [junctions[index - 1], *points[1:-1], junctions[index]]
+        kind = candidate.get("kind")
+        if kind == "line" or len(adjusted) == 2:
+            segments.append(LineSegmentMM(adjusted[0], adjusted[-1]))
+        elif kind == "arc" and len(adjusted) >= 3:
+            segments.append(ArcSegmentMM(
+                adjusted[0], adjusted[len(adjusted) // 2], adjusted[-1]
+            ))
+        else:
+            segments.append(BSplineSegmentMM(tuple(adjusted), periodic=False))
+    return SegmentLoop(
+        segments,
+        is_hole=str(plan.get("loop_role", "outer")) == "inner",
+        closed=True,
+    )
 
 
 def _turn_degrees(previous, current, following):
@@ -49,6 +96,136 @@ def _cyclic_interval(points, start, end):
     return selected
 
 
+def _polyline_length(points):
+    return sum(
+        math.hypot(
+            end.x_mm - start.x_mm,
+            end.y_mm - start.y_mm,
+        )
+        for start, end in zip(points, points[1:])
+    )
+
+
+def _line_support_flags(points, *, window_mm, tolerance_mm):
+    """Measure straightness over millimetres instead of adjacent pixels."""
+    count = len(points)
+    flags = [False] * count
+    half_window = window_mm * 0.5
+    for index in range(count):
+        previous = index
+        travelled = 0.0
+        while travelled < half_window and previous != (index + 1) % count:
+            candidate = (previous - 1) % count
+            travelled += math.hypot(
+                points[previous].x_mm - points[candidate].x_mm,
+                points[previous].y_mm - points[candidate].y_mm,
+            )
+            previous = candidate
+        following = index
+        travelled = 0.0
+        while travelled < half_window and following != (index - 1) % count:
+            candidate = (following + 1) % count
+            travelled += math.hypot(
+                points[following].x_mm - points[candidate].x_mm,
+                points[following].y_mm - points[candidate].y_mm,
+            )
+            following = candidate
+        selected = _cyclic_interval(points, previous, following)
+        if (
+            _polyline_length(selected) >= window_mm * 0.85
+            and _maximum_line_deviation(selected) <= tolerance_mm
+        ):
+            flags[index] = True
+    return flags
+
+
+def _cyclic_true_runs(flags):
+    if not any(flags) or all(flags):
+        return []
+    count = len(flags)
+    starts = [
+        index for index, value in enumerate(flags) if value and not flags[index - 1]
+    ]
+    runs = []
+    for start in starts:
+        end = start
+        while flags[(end + 1) % count]:
+            end = (end + 1) % count
+        runs.append((start, end))
+    return runs
+
+
+def _vectorize_supported_lines(
+    points,
+    *,
+    line_window_mm=6.0,
+    line_tolerance_mm=0.50,
+    minimum_line_length_mm=4.0,
+):
+    """Return long measured lines plus spline gaps, or None if inconclusive."""
+    if len(points) < 8:
+        return None
+    flags = _line_support_flags(
+        points, window_mm=line_window_mm, tolerance_mm=line_tolerance_mm
+    )
+    runs = []
+    for start, end in _cyclic_true_runs(flags):
+        selected = _cyclic_interval(points, start, end)
+        if (
+            len(selected) >= 2
+            and _polyline_length(selected) >= minimum_line_length_mm
+            and _maximum_line_deviation(selected) <= line_tolerance_mm
+        ):
+            runs.append((start, end))
+    if not runs:
+        return None
+
+    segments = []
+    spline_count = 0
+    line_count = 0
+    def tangent(first, second):
+        dx = second.x_mm - first.x_mm
+        dy = second.y_mm - first.y_mm
+        length = max((dx * dx + dy * dy) ** 0.5, 1e-12)
+        return PointMM(dx / length, dy / length)
+
+    for position, (start, end) in enumerate(runs):
+        selected = _cyclic_interval(points, start, end)
+        segments.append(LineSegmentMM(selected[0], selected[-1]))
+        line_count += 1
+        next_start = runs[(position + 1) % len(runs)][0]
+        gap = _cyclic_interval(points, end, next_start)
+        if len(gap) == 2:
+            segments.append(LineSegmentMM(gap[0], gap[-1]))
+            line_count += 1
+        elif len(gap) >= 3:
+            following_run = runs[(position + 1) % len(runs)]
+            following_points = _cyclic_interval(
+                points, following_run[0], following_run[1]
+            )
+            segments.append(
+                BSplineSegmentMM(
+                    _densified_interpolation_points(gap),
+                    periodic=False,
+                    initial_tangent=tangent(selected[0], selected[-1]),
+                    final_tangent=tangent(
+                        following_points[0], following_points[-1]
+                    ),
+                )
+            )
+            spline_count += 1
+    return segments, {
+        "line_segments": line_count,
+        "bspline_segments": spline_count,
+        "result_segments": len(segments),
+        "line_support_runs": len(runs),
+        "line_window_mm": float(line_window_mm),
+        "line_tolerance_mm": float(line_tolerance_mm),
+        "smooth_junctions": 2 * spline_count,
+        "expected_junction_continuity": "C1",
+    }
+
+
 def _densified_interpolation_points(points, periodic=False):
     """Add chord midpoints so cubic interpolation cannot bow far from the mask."""
     result = []
@@ -78,6 +255,20 @@ def vectorize_contour_loop(
     points = loop.normalized_points()
     if len(points) < 3:
         raise ValueError("Eine Kontur braucht mindestens drei Punkte.")
+    supported = _vectorize_supported_lines(
+        points,
+        line_tolerance_mm=max(0.50, line_tolerance_mm),
+    )
+    if supported is not None:
+        segments, details = supported
+        return SegmentLoop(segments, is_hole=loop.is_hole, closed=loop.closed), {
+            "source_points": len(points),
+            "hard_corners": 0,
+            "corner_angle_degrees": float(corner_angle_degrees),
+            "polygon_like": False,
+            "strategy": "millimetre-scale-line-support",
+            **details,
+        }
     hard_corners = [
         index
         for index, point in enumerate(points)
@@ -141,21 +332,56 @@ def vectorize_contour_loop(
         "corner_angle_degrees": float(corner_angle_degrees),
         "line_tolerance_mm": float(line_tolerance_mm),
         "polygon_like": polygon_like,
+        "expected_spline_continuity": (
+            "C2" if spline_count == 1 and len(segments) == 1 else "C0-at-corners"
+        ),
     }
 
 
 def vectorize_geometry_for_sketch(geometry):
-    """Return a copy whose polygon loops use line/B-spline primitives."""
+    """Prepare reviewed primitives without changing the confirmed preview.
+
+    Polygon loops are the exact geometry shown in the correction canvas.  They
+    must remain polygons unless the user has applied a matching smart-segment
+    plan.  Automatically fitting a few large splines here used to produce a
+    different (and sometimes badly bowed) pad than the accepted preview.
+    """
     result = deepcopy(geometry)
     diagnostics = []
+    # Reviewed plans remain as provenance for the UI, but the applied polygon
+    # is the canonical result.  Reconstructing primitives from the plan here
+    # used to make a second, invisible geometry decision after the user had
+    # already accepted the green contour.
     segment_loops = list(result.segment_loops)
+    exact_primitive_plans = {
+        (str(plan.get("role", "outer")), int(plan.get("index", 0))): plan
+        for plan in result.metadata.get("cad_primitive_plans", [])
+        if plan.get("previewed_exact_primitives") is True
+    }
+    preserved = {"outer": [], "inner": []}
     for role, loops in (("outer", result.outer_loops), ("inner", result.inner_loops)):
         for index, loop in enumerate(loops):
-            segment_loop, details = vectorize_contour_loop(loop)
-            segment_loops.append(segment_loop)
-            diagnostics.append({"role": role, "index": index, **details})
+            plan = exact_primitive_plans.get((role, index))
+            current = [[point.x_mm, point.y_mm] for point in loop.normalized_points()]
+            if plan is not None and plan.get("applied_loop_points_mm") == current:
+                segment_loops.append(deserialize_segment_loop(plan["segment_loop"]))
+                diagnostics.append({
+                    "role": role,
+                    "index": index,
+                    "strategy": "previewed-exact-lines-and-arcs",
+                    **plan.get("diagnostics", {}),
+                })
+                continue
+            preserved[role].append(loop)
+            diagnostics.append({
+                "role": role,
+                "index": index,
+                "strategy": "confirmed-preview-polygon",
+                "source_points": len(loop.normalized_points()),
+                "result_segments": len(loop.normalized_points()),
+            })
     result.segment_loops = segment_loops
-    result.outer_loops = []
-    result.inner_loops = []
+    result.outer_loops = preserved["outer"]
+    result.inner_loops = preserved["inner"]
     result.metadata["sketch_vectorization"] = diagnostics
     return result

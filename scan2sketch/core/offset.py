@@ -64,6 +64,44 @@ def _offset_loop(points, distance_mm: float, miter_limit: float = 6.0):
     return result
 
 
+def _robust_offset_loop(points, distance_mm: float, miter_limit: float = 6.0):
+    """Offset a concave loop while resolving joins and self-intersections.
+
+    The lightweight line-intersection implementation above is exact and fast
+    for ordinary CAD polygons. Very dense concave scan contours can, however,
+    produce crossing miters. FreeCAD 1.1 ships Shapely, whose GEOS buffer
+    operation resolves those joins as a proper polygonal set.
+    """
+    try:
+        from shapely.geometry import Polygon
+    except ImportError as exc:
+        raise ValueError(
+            "Der robuste XY-Offset für stark konkave Konturen ist nicht verfügbar."
+        ) from exc
+
+    source = Polygon([(point.x_mm, point.y_mm) for point in points])
+    if not source.is_valid:
+        source = source.buffer(0)
+    if source.is_empty or source.geom_type not in {"Polygon", "MultiPolygon"}:
+        raise ValueError("Die Ausgangskontur kann nicht robust versetzt werden.")
+    buffered = source.buffer(
+        float(distance_mm),
+        quad_segs=8,
+        join_style=2,
+        mitre_limit=float(miter_limit),
+    )
+    if buffered.is_empty:
+        raise ValueError("Der robuste XY-Offset hat keine Kontur erzeugt.")
+    if buffered.geom_type == "MultiPolygon":
+        buffered = max(buffered.geoms, key=lambda polygon: polygon.area)
+    if buffered.geom_type != "Polygon" or not buffered.is_valid:
+        raise ValueError("Der robuste XY-Offset ist topologisch ungültig.")
+    coordinates = list(buffered.exterior.coords)
+    if len(coordinates) > 1 and coordinates[0] == coordinates[-1]:
+        coordinates.pop()
+    return [PointMM(float(x), float(y)) for x, y in coordinates]
+
+
 def offset_scan_geometry(geometry: ScanGeometry, distance_mm: float) -> ScanGeometry:
     """Offset every outer profile; holes remain unchanged by product policy."""
     if distance_mm < 0:
@@ -71,6 +109,9 @@ def offset_scan_geometry(geometry: ScanGeometry, distance_mm: float) -> ScanGeom
     result = deepcopy(geometry)
     if distance_mm == 0:
         return result
+    # An offset creates a new contour; reviewed edge boundaries no longer map
+    # exactly to it and must be vectorized from the offset result instead.
+    result.metadata.pop("cad_segment_plans", None)
     if result.segment_loops:
         raise ValueError("Segment-Loops werden vom XY-Offset noch nicht unterstützt.")
 
@@ -106,6 +147,20 @@ def offset_scan_geometry(geometry: ScanGeometry, distance_mm: float) -> ScanGeom
     ]
     result.metadata["xy_offset_mm"] = float(distance_mm)
     report = validate_scan_geometry(result)
+    if not report.valid and result.outer_loops:
+        # Retry the complete set so the output does not mix offset semantics.
+        result.outer_loops = [
+            ContourLoop(
+                _robust_offset_loop(loop.normalized_points(), distance_mm),
+                is_hole=False,
+                closed=True,
+            )
+            for loop in geometry.outer_loops
+        ]
+        result.metadata["xy_offset_backend"] = "geos-buffer"
+        report = validate_scan_geometry(result)
+    else:
+        result.metadata["xy_offset_backend"] = "analytic-miter"
     if not report.valid:
         first = next(issue for issue in report.issues if issue.severity == "error")
         raise ValueError(f"XY-Offset erzeugt ungültige Geometrie: {first.message}")

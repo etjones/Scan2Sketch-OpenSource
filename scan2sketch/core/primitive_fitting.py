@@ -35,13 +35,79 @@ class LineFit:
     sample_count: int
 
 
+@dataclass(frozen=True)
+class ArcFit:
+    center: PointMM
+    radius_mm: float
+    start: PointMM
+    midpoint: PointMM
+    end: PointMM
+    angular_coverage_deg: float
+    rms_residual_mm: float
+    max_residual_mm: float
+    sample_count: int
+
+
 def _require_numeric_stack():
     try:
         import numpy as np
-        from scipy.optimize import least_squares, minimize
     except ImportError as exc:
         raise RuntimeError("Primitive Fitting benötigt NumPy und SciPy.") from exc
-    return np, least_squares, minimize
+    try:
+        from scipy.optimize import minimize
+    except ImportError:
+        minimize = None
+    return np, minimize
+
+
+def _nelder_mead(np, objective, initial, maxiter=1200):
+    """Small NumPy-only fallback for isolated installable runtimes."""
+    initial = np.asarray(initial, dtype=float)
+    count = len(initial)
+    steps = np.maximum(
+        np.abs(initial) * 0.04,
+        np.asarray([0.15, 0.15, 0.15, 0.03]),
+    )
+    simplex = [initial]
+    for index in range(count):
+        point = initial.copy()
+        point[index] += steps[index]
+        simplex.append(point)
+    simplex = np.asarray(simplex)
+    values = np.asarray([objective(point) for point in simplex])
+    for _iteration in range(maxiter):
+        order = np.argsort(values)
+        simplex, values = simplex[order], values[order]
+        spread = np.linalg.norm(simplex[1:] - simplex[0], axis=1)
+        if float(np.max(spread)) < 1e-7:
+            break
+        centroid = np.mean(simplex[:-1], axis=0)
+        reflected = centroid + (centroid - simplex[-1])
+        reflected_value = objective(reflected)
+        if values[0] <= reflected_value < values[-2]:
+            simplex[-1], values[-1] = reflected, reflected_value
+            continue
+        if reflected_value < values[0]:
+            expanded = centroid + 2.0 * (reflected - centroid)
+            expanded_value = objective(expanded)
+            if expanded_value < reflected_value:
+                simplex[-1], values[-1] = expanded, expanded_value
+            else:
+                simplex[-1], values[-1] = reflected, reflected_value
+            continue
+        contracted = centroid + 0.5 * (simplex[-1] - centroid)
+        contracted_value = objective(contracted)
+        if contracted_value < values[-1]:
+            simplex[-1], values[-1] = contracted, contracted_value
+            continue
+        simplex[1:] = simplex[0] + 0.5 * (
+            simplex[1:] - simplex[0]
+        )
+        values[1:] = [
+            objective(point) for point in simplex[1:]
+        ]
+    best = int(np.argmin(values))
+    return simplex[best], float(values[best])
 
 
 def fit_regular_polygon(
@@ -54,7 +120,7 @@ def fit_regular_polygon(
         raise ValueError("Ein Polygon benötigt mindestens drei Seiten.")
     if len(points) < sides:
         raise ValueError("Für den Polygonfit sind zu wenige Randpunkte vorhanden.")
-    np, _least_squares, minimize = _require_numeric_stack()
+    np, minimize = _require_numeric_stack()
     samples = np.array([[point.x_mm, point.y_mm] for point in points], dtype=float)
     initial_center = samples.mean(axis=0)
     initial_radius = float(np.mean(np.linalg.norm(samples - initial_center, axis=1)))
@@ -92,21 +158,35 @@ def fit_regular_polygon(
 
     best = None
     for rotation in np.linspace(0.0, 2.0 * np.pi / sides, 13):
-        candidate = minimize(
-            objective,
-            [initial_center[0], initial_center[1], initial_radius, rotation],
-            method="Nelder-Mead",
-            options={"maxiter": 3000, "xatol": 1e-8, "fatol": 1e-10},
-        )
-        if best is None or candidate.fun < best.fun:
-            best = candidate
-    fitted_vertices = vertices(best.x)
-    residuals = distances(best.x)
+        initial = [
+            initial_center[0], initial_center[1],
+            initial_radius, rotation,
+        ]
+        if minimize is not None:
+            candidate = minimize(
+                objective,
+                initial,
+                method="Nelder-Mead",
+                options={
+                    "maxiter": 3000,
+                    "xatol": 1e-8,
+                    "fatol": 1e-10,
+                },
+            )
+            parameters, value = candidate.x, float(candidate.fun)
+        else:
+            parameters, value = _nelder_mead(
+                np, objective, initial
+            )
+        if best is None or value < best[0]:
+            best = (value, parameters)
+    fitted_vertices = vertices(best[1])
+    residuals = distances(best[1])
     return RegularPolygonFit(
         vertices=[PointMM(float(x), float(y)) for x, y in fitted_vertices],
-        center=PointMM(float(best.x[0]), float(best.x[1])),
-        circumradius_mm=float(best.x[2]),
-        rotation_rad=float(best.x[3]),
+        center=PointMM(float(best[1][0]), float(best[1][1])),
+        circumradius_mm=float(best[1][2]),
+        rotation_rad=float(best[1][3]),
         rms_residual_mm=float(np.sqrt(np.mean(residuals**2))),
         max_residual_mm=float(np.max(residuals)),
         p95_residual_mm=float(np.percentile(residuals, 95)),
@@ -212,5 +292,45 @@ def fit_line_segment(points: Sequence[PointMM]) -> LineFit:
         PointMM(float(end[0]), float(end[1])),
         float(np.sqrt(np.mean(residuals**2))),
         float(np.max(residuals)),
+        len(points),
+    )
+
+
+def fit_arc_segment(points: Sequence[PointMM]) -> ArcFit:
+    """Fit an ordered open contour run as a true circular arc."""
+    if len(points) < 6:
+        raise ValueError("Für einen Kreisbogen sind mindestens sechs Punkte nötig.")
+    circle = fit_circle_candidate(points, is_hole=False)
+    try:
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError("Bogen-Fitting benötigt NumPy.") from exc
+    angles = np.unwrap(np.asarray([
+        math.atan2(
+            point.y_mm - circle.center.y_mm,
+            point.x_mm - circle.center.x_mm,
+        )
+        for point in points
+    ]))
+    coverage = abs(float(angles[-1] - angles[0]))
+    if coverage < math.radians(12) or coverage > math.radians(350):
+        raise ValueError("Der Abschnitt besitzt keine plausible Bogenabdeckung.")
+    middle_angle = 0.5 * (float(angles[0]) + float(angles[-1]))
+
+    def point_at(angle):
+        return PointMM(
+            circle.center.x_mm + circle.radius_mm * math.cos(angle),
+            circle.center.y_mm + circle.radius_mm * math.sin(angle),
+        )
+
+    return ArcFit(
+        circle.center,
+        circle.radius_mm,
+        point_at(float(angles[0])),
+        point_at(middle_angle),
+        point_at(float(angles[-1])),
+        math.degrees(coverage),
+        float(circle.rms_residual_mm or 0.0),
+        float(circle.max_residual_mm or 0.0),
         len(points),
     )

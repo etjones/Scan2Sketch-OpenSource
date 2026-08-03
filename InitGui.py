@@ -2,6 +2,9 @@
 
 import FreeCADGui as Gui
 from scan2sketch.i18n import tr
+from scan2sketch.diagnostics import configure_logging
+
+configure_logging()
 
 
 class Scan2SketchWorkbench(Gui.Workbench):
@@ -15,15 +18,22 @@ class Scan2SketchWorkbench(Gui.Workbench):
 
         register_commands()
         self.appendToolbar("Scan2Sketch", ["Scan2Sketch_Start"])
-        self.appendMenu("Scan2Sketch", ["Scan2Sketch_Start"])
+        self.appendMenu("Scan2Sketch", ["Scan2Sketch_Start", "Scan2Sketch_Diagnostics"])
 
     def GetClassName(self):
         return "Gui::PythonWorkbench"
 
     def Activated(self):
-        from scan2sketch.ui.welcome import show_welcome_page
+        # FreeCAD keeps the application in a guarded workbench-switch state
+        # until this callback returns.  Opening a modal event loop here makes
+        # a first-run dialog visible but unable to receive real mouse input.
+        from PySide import QtCore
+        from scan2sketch.ui.calibration_setup_dialog import show_calibration_setup
 
-        show_welcome_page()
+        QtCore.QTimer.singleShot(
+            0,
+            lambda: show_calibration_setup(Gui.getMainWindow()),
+        )
 
 
 _workbench = Scan2SketchWorkbench()
